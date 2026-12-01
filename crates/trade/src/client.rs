@@ -7,6 +7,8 @@ use serde_json::Value;
 use ureq::http::{HeaderMap, Response};
 use ureq::{Agent, Body};
 
+use zenith_core::Game;
+
 use crate::limits::{Limiter, Rule, parse_rules};
 
 /// Where this program can be found; sent in every `User-Agent`.
@@ -254,6 +256,9 @@ pub enum TradeError {
     Http(u16),
     /// The request did not complete, or the answer could not be read.
     Network(String),
+    /// The site answered, but its listings are not in a shape this version reads: the top-level
+    /// keys of the first unreadable one, for the log.
+    Format(String),
 }
 
 impl fmt::Display for TradeError {
@@ -264,6 +269,7 @@ impl fmt::Display for TradeError {
             Self::Api { code, message } => write!(f, "trade site error {code}: {message}"),
             Self::Http(status) => write!(f, "the trade site answered with status {status}"),
             Self::Network(reason) => write!(f, "network error: {reason}"),
+            Self::Format(keys) => write!(f, "the trade site changed its answer (listing keys: {keys})"),
         }
     }
 }
@@ -351,6 +357,7 @@ impl Gate {
 pub struct Client {
     agent: Agent,
     base_url: String,
+    game: Game,
     search: Gate,
     fetch: Gate,
     exchange: Gate,
@@ -361,6 +368,11 @@ pub struct Client {
 impl Client {
     /// `base_url` is [`BASE_URL`] in the application and a local server in tests.
     pub fn new(base_url: &str) -> Self {
+        Self::for_game(base_url, Game::Poe1)
+    }
+
+    /// A client of the trade site of `game`: PoE 2 has its own API under `/api/trade2/`.
+    pub fn for_game(base_url: &str, game: Game) -> Self {
         let agent = Agent::config_builder()
             .user_agent(user_agent())
             // Statuses are read here, not turned into errors by the library.
@@ -373,10 +385,19 @@ impl Client {
         Self {
             agent,
             base_url: base_url.trim_end_matches('/').to_owned(),
+            game,
             search: Gate::default(),
             fetch: Gate::default(),
             exchange: Gate::default(),
             ids: None,
+        }
+    }
+
+    /// The API segment of the game: `trade` or `trade2`.
+    fn api(&self) -> &'static str {
+        match self.game {
+            Game::Poe1 => "trade",
+            Game::Poe2 => "trade2",
         }
     }
 
@@ -411,7 +432,7 @@ impl Client {
     /// static data, which is fetched once. `None` when the name is not offered on the exchange.
     pub fn exchange_id(&mut self, name: &str) -> Result<Option<String>, TradeError> {
         if self.ids.is_none() {
-            let url = format!("{}/api/trade/data/static", self.base_url);
+            let url = format!("{}/api/{}/data/static", self.base_url, self.api());
             let mut response = self.agent.get(&url).call().map_err(|error| TradeError::Network(error.to_string()))?;
             let status = response.status().as_u16();
             if !(200..300).contains(&status) {
@@ -427,7 +448,7 @@ impl Client {
     /// Posts one bulk exchange request for `league`: the cheapest online offers of `want`
     /// paid in `have`. `Ok(None)` when nobody offers it. Never retried.
     pub fn exchange(&mut self, league: &str, have: &str, want: &str) -> Result<Option<crate::exchange::Bulk>, TradeError> {
-        let url = format!("{}/api/trade/exchange/{}", self.base_url, encode(league));
+        let url = format!("{}/api/{}/exchange/{}", self.base_url, self.api(), encode(league));
         let payload = crate::exchange::request(have, want).to_string();
         let agent = &self.agent;
         let json = self.exchange.run(|| agent.post(&url).content_type("application/json").send(payload.as_str()))?;
@@ -436,7 +457,7 @@ impl Client {
 
     /// Posts a search request (see [`crate::query`]) for `league`.
     pub fn search(&mut self, league: &str, body: &Value) -> Result<Found, TradeError> {
-        let url = format!("{}/api/trade/search/{}", self.base_url, encode(league));
+        let url = format!("{}/api/{}/search/{}", self.base_url, self.api(), encode(league));
         let payload = body.to_string();
         let agent = &self.agent;
         let json = self.search.run(|| {
@@ -479,8 +500,9 @@ impl Client {
             .map(|id| encode(id))
             .collect();
         let url = format!(
-            "{}/api/trade/fetch/{}?query={}",
+            "{}/api/{}/fetch/{}?query={}",
             self.base_url,
+            self.api(),
             wanted.join(","),
             encode(query_id)
         );
@@ -491,8 +513,21 @@ impl Client {
             .get("result")
             .and_then(Value::as_array)
             .ok_or_else(|| unexpected("no result"))?;
-        Ok(entries.iter().filter_map(listing).collect())
+        let listings: Vec<Listing> = entries.iter().filter_map(listing).collect();
+        if listings.is_empty() {
+            if let Some(entry) = entries.iter().find(|entry| !is_known_unlisted(entry)) {
+                let keys: Vec<&str> = entry.as_object().map(|map| map.keys().map(String::as_str).collect()).unwrap_or_default();
+                return Err(TradeError::Format(keys.join(", ")));
+            }
+        }
+        Ok(listings)
     }
+}
+
+/// An entry the site sends for a listing that is gone (null) or has no price (a `price` of null):
+/// the shapes that are skipped without meaning the format changed.
+fn is_known_unlisted(entry: &Value) -> bool {
+    entry.is_null() || entry.pointer("/listing/price").is_some_and(Value::is_null)
 }
 
 pub fn user_agent() -> String {
@@ -934,6 +969,14 @@ fn rules_from(headers: &HeaderMap) -> Vec<Rule> {
 fn whole_seconds(wait: Duration) -> u32 {
     let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
     u32::try_from(seconds).unwrap_or(u32::MAX).max(1)
+}
+
+/// The page of the trade site that shows a search again.
+pub fn site_search_url(game: Game, league: &str, query_id: &str) -> String {
+    match game {
+        Game::Poe1 => format!("{BASE_URL}/trade/search/{}/{}", encode(league), encode(query_id)),
+        Game::Poe2 => format!("{BASE_URL}/trade2/search/poe2/{}/{}", encode(league), encode(query_id)),
+    }
 }
 
 /// Percent-encodes everything but unreserved characters, for one URL segment.

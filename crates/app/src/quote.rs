@@ -3,7 +3,7 @@
 //! and fetched by the worker.
 
 use zenith_core::{Item, Rarity};
-use zenith_prices::{PriceList, sparkline};
+use zenith_prices::{Base, PriceList, sparkline};
 
 use crate::check::{Drop, Loot};
 use crate::state::{estimate_text, parse_utc};
@@ -31,6 +31,10 @@ pub struct Quote {
     pub trend: Vec<Option<f64>>,
     /// The price of a divine orb in chaos, when the list has it.
     pub divine: Option<f64>,
+    /// The unit of `each` and `divine`: chaos for the first game, exalted for the second.
+    pub base: Base,
+    /// The price of one chaos orb in `base`, when the list counts in another base and has it.
+    pub chaos: Option<f64>,
     /// When the list was fetched, in seconds since 1970; zero when that is not known.
     pub fetched: i64,
 }
@@ -54,9 +58,20 @@ fn is_map(item: &Item) -> bool {
     item.class == "Maps"
 }
 
+/// A PoE 2 Lineage support gem: it trades on the currency exchange, so it is priced by its name
+/// from the list like a rune. Other gems are not.
+pub fn is_lineage_gem(item: &Item) -> bool {
+    item.game == zenith_core::Game::Poe2
+        && item.rarity == Rarity::Gem
+        && item.sections.iter().flatten().any(|line| line.starts_with("Support,") && line.split(", ").any(|tag| tag == "Lineage"))
+}
+
 /// Whether the item may be priced from the list, before the list is asked: what
 /// [`is_stackable`] could say yes to.
 pub fn may_be_stackable(item: &Item) -> bool {
+    if is_lineage_gem(item) {
+        return true;
+    }
     match item.rarity {
         Rarity::Currency | Rarity::DivinationCard | Rarity::Normal | Rarity::Other(_) | Rarity::None => true,
         _ => false,
@@ -67,6 +82,9 @@ pub fn may_be_stackable(item: &Item) -> bool {
 /// the list holds, and a plain item (a fragment, a scarab, a plain map) that the list knows by
 /// name. A magic or rare map is searched instead.
 pub fn is_stackable(item: &Item, list: Option<&PriceList>) -> bool {
+    if is_lineage_gem(item) {
+        return true;
+    }
     let known = || list.is_some_and(|list| !list.find(name_of(item)).is_empty());
     match item.rarity {
         Rarity::Currency | Rarity::DivinationCard => true,
@@ -83,13 +101,54 @@ pub fn quote_of(item: &Item, list: Option<&PriceList>) -> Option<Quote> {
     let each = found.iter().map(|price| price.chaos).fold(None, |range: Option<(f64, f64)>, chaos| {
         Some(range.map_or((chaos, chaos), |(low, high)| (low.min(chaos), high.max(chaos))))
     });
-    // Every price is in chaos, so the chaos orb itself is not a line of the overview: it is one.
-    let each = each.or_else(|| (name_of(item) == "Chaos Orb").then_some((1.0, 1.0)));
+    // Every price is in the base orb, so that orb itself is not a line of the overview: it is one.
+    let each = each.or_else(|| (name_of(item) == base_orb(list.base)).then_some((1.0, 1.0)));
     let trend = match found.as_slice() {
         [only] => sparkline(&only.trend, only.chaos),
         _ => Vec::new(),
     };
-    Some(Quote { each, trend, divine: list.divine, fetched: parse_utc(&list.fetched).unwrap_or(0) })
+    let chaos = if list.base == Base::Chaos { None } else { list.find("Chaos Orb").first().map(|price| price.chaos) };
+    Some(Quote { each, trend, divine: list.divine, base: list.base, chaos, fetched: parse_utc(&list.fetched).unwrap_or(0) })
+}
+
+/// The orb every price of a list is counted in.
+pub fn base_orb(base: Base) -> &'static str {
+    match base {
+        Base::Chaos => "Chaos Orb",
+        Base::Exalted => "Exalted Orb",
+    }
+}
+
+/// How the base is written in full, as a trade site names the currency.
+fn base_word(base: Base) -> &'static str {
+    match base {
+        Base::Chaos => "chaos",
+        Base::Exalted => "exalted",
+    }
+}
+
+/// The unit shown after an amount of the base: `chaos` for the first game, `ex` for the second.
+pub fn base_unit(base: Base) -> &'static str {
+    match base {
+        Base::Chaos => "chaos",
+        Base::Exalted => "ex",
+    }
+}
+
+/// "Stack in chaos" / "Stack in ex": the row of a stack priced in divine, in the base.
+pub fn stack_in_label(base: Base) -> &'static str {
+    match base {
+        Base::Chaos => "Stack in chaos",
+        Base::Exalted => "Stack in ex",
+    }
+}
+
+/// "In chaos" / "In ex": the row of one item priced in divine, in the base.
+pub fn each_in_label(base: Base) -> &'static str {
+    match base {
+        Base::Chaos => "In chaos",
+        Base::Exalted => "In ex",
+    }
 }
 
 /// The most drops the grid under a boss item shows.
@@ -127,18 +186,30 @@ pub fn age_text(age_s: u64) -> (String, bool) {
 
 /// An amount of chaos as the panel writes it: in divine from one divine up, when the rate is
 /// known, in chaos otherwise.
+#[cfg(test)]
 pub fn amount_text(chaos: f64, divine: Option<f64>) -> (String, &'static str) {
+    amount_text_in(Base::Chaos, chaos, divine)
+}
+
+/// [`amount_text`] for a list counted in `base`.
+pub fn amount_text_in(base: Base, chaos: f64, divine: Option<f64>) -> (String, &'static str) {
     match divine.filter(|rate| *rate > 0.0) {
         Some(rate) if chaos >= rate => (estimate_text(chaos / rate), "div"),
-        _ => (estimate_text(chaos), "chaos"),
+        _ => (estimate_text(chaos), base_unit(base)),
     }
 }
 
 /// The price of one as a range when the cheapest and the dearest differ: `12-30`, in divine only when even the cheapest is
 /// a divine or more.
+#[cfg(test)]
 pub fn range_text(range: (f64, f64), divine: Option<f64>) -> (String, &'static str) {
+    range_text_in(Base::Chaos, range, divine)
+}
+
+/// [`range_text`] for a list counted in `base`.
+pub fn range_text_in(base: Base, range: (f64, f64), divine: Option<f64>) -> (String, &'static str) {
     let (low, high) = range;
-    let (_, unit) = amount_text(low, divine);
+    let (_, unit) = amount_text_in(base, low, divine);
     let scale = if unit == "div" { divine.unwrap_or(1.0) } else { 1.0 };
     let (low_text, high_text) = (estimate_text(low / scale), estimate_text(high / scale));
     if low_text == high_text { (high_text, unit) } else { (format!("{low_text}-{high_text}"), unit) }
@@ -160,12 +231,20 @@ pub fn divine_buys(each: f64, divine: Option<f64>) -> Option<String> {
 
 /// The other currency of an estimate from listings: `502 chaos` beside `3.1 div`, and the other
 /// way round. Nothing for a currency that is neither, or without the divine rate.
+#[cfg(test)]
 pub fn other_currency(amount: f64, currency: &str, divine: Option<f64>) -> Option<String> {
+    other_currency_in(Base::Chaos, amount, currency, divine)
+}
+
+/// [`other_currency`] for a list counted in `base`: only that base and divine convert.
+pub fn other_currency_in(base: Base, amount: f64, currency: &str, divine: Option<f64>) -> Option<String> {
     let rate = divine.filter(|rate| *rate > 0.0)?;
-    match currency {
-        "divine" => Some(format!("{} chaos", estimate_text(amount * rate))),
-        "chaos" => Some(format!("{} div", estimate_text(amount / rate))),
-        _ => None,
+    if currency == "divine" {
+        Some(format!("{} {}", estimate_text(amount * rate), base_unit(base)))
+    } else if currency == base_word(base) {
+        Some(format!("{} div", estimate_text(amount / rate)))
+    } else {
+        None
     }
 }
 
@@ -183,7 +262,7 @@ pub fn report_lines(item: &Item, quote: &Quote, now: i64) -> Vec<String> {
         return lines;
     };
     let say = |chaos: f64| {
-        let (text, unit) = amount_text(chaos, divine);
+        let (text, unit) = amount_text_in(quote.base, chaos, divine);
         format!("{text} {unit}")
     };
     if range.0 == range.1 {
@@ -195,11 +274,11 @@ pub fn report_lines(item: &Item, quote: &Quote, now: i64) -> Vec<String> {
             lines.push(format!("buys:     1 div buys {count}"));
         }
     } else {
-        let (text, unit) = range_text(range, divine);
+        let (text, unit) = range_text_in(quote.base, range, divine);
         lines.push(format!("price:    {text} {unit} (cached, the variants differ)"));
     }
     if let Some(rate) = divine {
-        lines.push(format!("rate:     1 div = {} chaos", estimate_text(rate)));
+        lines.push(format!("rate:     1 div = {} {}", estimate_text(rate), base_unit(quote.base)));
     }
     lines.push(format!("source:   {}", source_line(quote, now).0));
     lines

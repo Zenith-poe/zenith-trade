@@ -23,6 +23,7 @@
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
+use crate::game::Game;
 use crate::mods::{Mod, ModKind, ModLine};
 use crate::props::Properties;
 
@@ -60,10 +61,14 @@ pub const MAP_MORE_MAPS: &str = "map_more_maps";
 pub const MAP_MORE_SCARABS: &str = "map_more_scarabs";
 pub const MAP_MORE_CURRENCY: &str = "map_more_currency";
 pub const MAP_MORE_CARDS: &str = "map_more_cards";
+pub const MAP_TIER: &str = "map_tier";
+pub const MAP_RARE_MONSTERS: &str = "map_rare_monsters";
+pub const MAP_MAGIC_MONSTERS: &str = "map_magic_monsters";
+pub const MAP_REVIVES: &str = "map_revives";
 pub const MAP_MODIFIERS: &str = "map_modifiers";
 
 /// The rows of a map written as a percent added.
-const MAP_PERCENTS: [&str; 8] = [MAP_BONUS, MAP_QUANTITY, MAP_RARITY, MAP_PACK_SIZE, MAP_MORE_MAPS, MAP_MORE_SCARABS, MAP_MORE_CURRENCY, MAP_MORE_CARDS];
+const MAP_PERCENTS: [&str; 10] = [MAP_RARE_MONSTERS, MAP_MAGIC_MONSTERS, MAP_BONUS, MAP_QUANTITY, MAP_RARITY, MAP_PACK_SIZE, MAP_MORE_MAPS, MAP_MORE_SCARABS, MAP_MORE_CURRENCY, MAP_MORE_CARDS];
 
 /// The site's pseudo stat that a property row of a map stands for.
 pub fn map_pseudo(id: &str) -> Option<&'static str> {
@@ -84,6 +89,8 @@ pub const TOTAL_DPS: &str = "dps";
 pub const CRITICAL_CHANCE: &str = "crit";
 /// A weapon's attacks per second.
 pub const ATTACKS_PER_SECOND: &str = "aps";
+/// A PoE 2 item's spirit.
+pub const SPIRIT: &str = "spirit";
 
 /// Which texts of an item are tried with ` (Local)` first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,6 +225,18 @@ pub fn default_filters(
     local: Local,
     stats: &Stats,
 ) -> Vec<Filter> {
+    default_filters_for(Game::Poe1, mods, props, local, stats)
+}
+
+/// [`default_filters`] for an item of `game`: a repeated option stat is one filter in the
+/// second game, where the legacies of a Mageblood are options, and a sum in the first.
+pub fn default_filters_for(
+    game: Game,
+    mods: &[Mod],
+    props: &Properties,
+    local: Local,
+    stats: &Stats,
+) -> Vec<Filter> {
     let weapon = local == Local::Weapon;
     let kinds = [
         props.physical.is_some(),
@@ -250,8 +269,13 @@ pub fn default_filters(
         (BLOCK, "Chance to block", whole(props.block).filter(|_| local == Local::Armour), true),
         // A map: what it adds, as the site's own players price it. The rarity starts off when the
         // map drops more of something that sells (currency, scarabs, cards), and more maps off.
+        // A PoE 2 waystone: its tier and what it adds, only what it shows.
+        (MAP_TIER, "Waystone tier", whole(props.map_tier).filter(|_| props.waystone), true),
+        (MAP_RARE_MONSTERS, "Rare Monsters", whole(props.rare_monsters), true),
+        (MAP_MAGIC_MONSTERS, "Magic Monsters", whole(props.magic_monsters), true),
+        (MAP_REVIVES, "Revives", whole(props.revives), true),
         (MAP_QUANTITY, "Item Quantity", whole(props.item_quantity), true),
-        (MAP_BONUS, "Atlas Drops", whole(props.atlas_drops), true),
+        (MAP_BONUS, if props.waystone { "Waystone Drop Chance" } else { "Atlas Drops" }, whole(props.atlas_drops.or(props.waystone_drop)), true),
         (MAP_RARITY, "Item Rarity", whole(props.item_rarity), valuable_drops.is_none()),
         (MAP_PACK_SIZE, "Pack Size", whole(props.pack_size), true),
         (MAP_MORE_MAPS, "More Maps", whole(props.more_maps), false),
@@ -290,6 +314,8 @@ pub fn default_filters(
             props.attacks_per_second.filter(|_| weapon),
             false,
         ),
+        // PoE 2 only: the parser fills it for no other game. The rune sockets are a chip, not a row.
+        (SPIRIT, "Spirit", whole(props.spirit), false),
     ];
     let mut filters = Vec::new();
     for (id, name, value, on) in properties {
@@ -305,9 +331,9 @@ pub fn default_filters(
                     format!("{name} {value}%")
                 } else if MAP_PERCENTS.contains(&id) {
                     format!("{name} +{value}%")
-                } else if id == MAP_MODIFIERS {
+                } else if id == MAP_MODIFIERS || id == MAP_TIER || id == MAP_REVIVES {
                     format!("{name} {value}")
-                } else if id == CRITICAL_CHANCE || id == ATTACKS_PER_SECOND {
+                } else if id == CRITICAL_CHANCE || id == ATTACKS_PER_SECOND || id == SPIRIT {
                     format!("{name} {value}")
                 } else {
                     format!("{name} {}", shown_dps(value))
@@ -329,14 +355,22 @@ pub fn default_filters(
             tier: None,
         });
     }
+    // The unrevealed desecrated slots: asked for only on a unique, where they decide the value.
+    filters.extend(crate::pseudo::unrevealed(mods, false).into_iter().map(unrevealed_filter));
     let first_mod = filters.len();
     let mut sums: Vec<(String, Option<f64>)> = Vec::new();
     for m in mods {
         let matched = match_mod(m, local, stats);
         let Some(id) = matched.id.clone() else { continue };
         // An enchant is what the item is, as the passives of a cluster jewel.
-        let on = matches!(m.tier, Some(1 | 2)) || m.fractured || m.corruption || m.vestigial() || m.kind == ModKind::Enchant;
+        // A legacy of a Mageblood decides its price.
+        let legacy = m.kind == ModKind::Unique && m.lines.first().is_some_and(|line| line.template.starts_with("Legacy of "));
+        let on = legacy || matches!(m.tier, Some(1 | 2)) || m.fractured || m.corruption || m.vestigial() || m.kind == ModKind::Enchant;
         match filters.iter_mut().find(|filter| filter.id == id) {
+            // An option stat (`explicit.stat_264262054|4`): the option is the value, so a second
+            // line of it is the same filter, not a sum, and not a second filter the site would
+            // read as the same one twice.
+            Some(filter) if game == Game::Poe2 && id.contains('|') => filter.on |= on,
             Some(filter) => {
                 // The same stat on another line: the site adds them up.
                 let sum = sums
@@ -419,6 +453,19 @@ pub fn base_percentile(mods: &[Mod], props: &Properties, ranges: [Option<(u32, u
 /// on. The same unique is wanted with this roll or a better one, so nothing is taken off the
 /// value. A mod in no list is not a filter.
 pub fn unique_filters(mods: &[Mod], local: Local, stats: &Stats) -> Vec<Filter> {
+    crate::pseudo::unrevealed(mods, true)
+        .into_iter()
+        .map(unrevealed_filter)
+        .chain(unique_mod_filters(mods, local, stats))
+        .collect()
+}
+
+/// The filter of a count of unrevealed desecrated mods: at least that many.
+fn unrevealed_filter(p: crate::pseudo::Pseudo) -> Filter {
+    Filter { id: p.id, min: Some(p.value), max: None, on: p.on, label: p.label, tier: None }
+}
+
+fn unique_mod_filters(mods: &[Mod], local: Local, stats: &Stats) -> Vec<Filter> {
     mods.iter()
         .filter_map(|m| {
             let matched = match_mod(m, local, stats);
@@ -490,6 +537,12 @@ fn group(m: &Mod) -> &'static str {
     if m.fractured {
         return "fractured";
     }
+    if m.kind == ModKind::Rune {
+        return "rune";
+    }
+    if m.desecrated {
+        return "desecrated";
+    }
     if m.crafted {
         return "crafted";
     }
@@ -498,7 +551,7 @@ fn group(m: &Mod) -> &'static str {
         ModKind::Enchant => "enchant",
         // A brace wording the parser keeps whole, as in "Searing Exarch Implicit".
         ModKind::Other(wording) if wording.ends_with("Implicit") => "implicit",
-        ModKind::Prefix | ModKind::Suffix | ModKind::Unique | ModKind::Other(_) => "explicit",
+        ModKind::Prefix | ModKind::Suffix | ModKind::Unique | ModKind::Rune | ModKind::Other(_) => "explicit",
     }
 }
 
@@ -722,6 +775,10 @@ fn wordings(text: &str) -> Vec<(String, Turn)> {
             .flatten()
             .map(|text| (text, Turn::Negated)),
     );
+    wordings.extend(drop_plus(text).map(|text| (text, Turn::Kept)));
+    wordings.extend(drop_legacy_range(text).map(|text| (text, Turn::Kept)));
+    wordings.extend(drop_empty_parens(text).map(|text| (text, Turn::Kept)));
+    wordings.extend(singular_slots(text).map(|text| (text, Turn::Kept)));
     wordings.extend(count_additional(text).map(|text| (text, Turn::Counted)));
     wordings.extend(one_additional(text).into_iter().map(|text| (text, Turn::Kept)));
     wordings.extend(certain_chance(text).map(|text| (text, Turn::Certain)));
@@ -766,6 +823,43 @@ fn swap_sign(text: &str) -> Option<String> {
             .is_none_or(char::is_whitespace)
     })?;
     Some(format!("{}+{}", &text[..at], &text[at + 1..]))
+}
+
+/// `Legacy of Diamond(Amethyst-Topaz)` as `Legacy of Diamond`: the lists hold each legacy of a
+/// Mageblood as an option, under the bare name; the advanced copy adds the range it rolled in.
+fn drop_legacy_range(text: &str) -> Option<String> {
+    let rest = text.strip_prefix("Legacy of ")?;
+    let at = rest.find('(')?;
+    rest.ends_with(')').then(|| format!("Legacy of {}", &rest[..at]))
+}
+
+/// `Allocates Total Incineration()` as `Allocates Total Incineration`: the advanced copy of a PoE 2
+/// notable adds empty parentheses to its name, the lists do not have them.
+fn drop_empty_parens(text: &str) -> Option<String> {
+    let rest = text.strip_prefix("Allocates ")?;
+    rest.strip_suffix("()").map(|name| format!("Allocates {name}"))
+}
+
+/// `Has # Charm Slots` as `Has # Charm Slot`: the lists write the count of slots in the singular.
+fn singular_slots(text: &str) -> Option<String> {
+    text.starts_with("Has #").then(|| text.strip_suffix("Slots").map(|head| format!("{head}Slot")))?
+}
+
+/// `text` with every `+#` that starts a line or follows a space written `#`. The lists of the
+/// second game leave the sign out (`# to maximum Energy Shield`) where the item writes `+`.
+fn drop_plus(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut changed = false;
+    for (at, c) in text.char_indices() {
+        let signed = c == '+' && bytes.get(at + 1) == Some(&b'#') && (at == 0 || matches!(bytes[at - 1], b' ' | b'\n'));
+        if signed {
+            changed = true;
+        } else {
+            out.push(c);
+        }
+    }
+    changed.then_some(out)
 }
 
 /// `... an additional Arrow` as `... # additional Arrows`: the item writes one of them in
@@ -870,8 +964,19 @@ fn replace_word(text: &str, from: &str, to: &str) -> Option<String> {
 }
 
 fn label(m: &Mod) -> String {
-    let lines: Vec<String> = m.lines.iter().map(readable).collect();
+    let lines: Vec<String> = m.lines.iter().map(|line| without_empty_parens(readable(line))).collect();
     lines.join("\n")
+}
+
+/// `Allocates Total Incineration()` as `Allocates Total Incineration`, `Legacy of Diamond(Amethyst-Topaz)`
+/// as `Legacy of Diamond`: the empty parentheses the advanced copy of a PoE 2 notable adds, and the
+/// range of named options it gives a Mageblood legacy, are not shown. A range of numbers stays.
+fn without_empty_parens(text: String) -> String {
+    let Some(open) = text.strip_suffix(')').and_then(|head| head.rfind('(')) else { return text };
+    if text[open..].chars().any(|c| c.is_ascii_digit()) {
+        return text;
+    }
+    text[..open].trim_end().to_owned()
 }
 
 /// The line with its numbers and without its roll ranges: the template, filled in.

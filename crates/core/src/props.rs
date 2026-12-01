@@ -50,6 +50,20 @@ pub struct Properties {
     pub more_scarabs: Option<u32>,
     pub more_currency: Option<u32>,
     pub more_cards: Option<u32>,
+    /// PoE 2 waystone: the item is a waystone (its class), whatever it shows.
+    pub waystone: bool,
+    /// PoE 2 waystone: `Revives Available`, `Rare Monsters`, `Magic Monsters` and
+    /// `Waystone Drop Chance`.
+    pub revives: Option<u32>,
+    pub rare_monsters: Option<u32>,
+    pub magic_monsters: Option<u32>,
+    pub waystone_drop: Option<u32>,
+    /// PoE 2: a sceptre's or a minion-granting item's `Spirit`.
+    pub spirit: Option<u32>,
+    /// PoE 2: a crossbow's `Reload Time`, in seconds.
+    pub reload_time: Option<f64>,
+    /// PoE 2: the number of rune sockets (`Sockets: S S`).
+    pub rune_sockets: Option<u32>,
     /// A Facetor's Lens: the experience it holds, as written with any thousands separators.
     pub stored_experience: Option<u64>,
 }
@@ -142,6 +156,8 @@ impl Properties {
 
 pub fn parse_properties(item: &Item) -> Properties {
     let mut properties = Properties::default();
+    let poe2 = item.game == crate::Game::Poe2;
+    properties.waystone = item.class == "Waystones";
     let lines = item.sections.iter().skip(1).flatten();
     properties.quality_spares_defences = lines.clone().any(|line| line.contains(SPARES_DEFENCES));
     properties.quality_spares_physical = lines.clone().any(|line| line.contains(SPARES_PHYSICAL));
@@ -164,7 +180,22 @@ pub fn parse_properties(item: &Item) -> Properties {
                 let number = first_word(value).parse().ok();
                 keep_first(&mut properties.attacks_per_second, number);
             }
-            "Critical Strike Chance" => {
+            "Fire Damage" | "Cold Damage" | "Lightning Damage" => properties.elemental.extend(damage(value).next()),
+            "Spirit" => keep_first(&mut properties.spirit, whole(value)),
+            "Reload Time" => {
+                let number = first_word(value).parse().ok();
+                keep_first(&mut properties.reload_time, number);
+            }
+            "Revives Available" => keep_first(&mut properties.revives, whole(value)),
+            "Rare Monsters" => keep_first(&mut properties.rare_monsters, whole(value)),
+            "Magic Monsters" => keep_first(&mut properties.magic_monsters, whole(value)),
+            "Waystone Drop Chance" => keep_first(&mut properties.waystone_drop, whole(value)),
+            "Pack Size" => keep_first(&mut properties.pack_size, whole(value)),
+            "Sockets" if poe2 => {
+                let count = value.split_whitespace().filter(|socket| *socket == "S").count();
+                keep_first(&mut properties.rune_sockets, Some(count as u32));
+            }
+            "Critical Strike Chance" | "Critical Hit Chance" => {
                 let number = first_word(value).trim_end_matches('%').parse().ok();
                 keep_first(&mut properties.critical_chance, number);
             }

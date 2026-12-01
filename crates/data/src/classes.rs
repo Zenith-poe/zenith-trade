@@ -4,6 +4,8 @@
 //! a copied item. The category ids come from the `filters` list of the
 //! trade site; a test checks each one against a saved copy of that list.
 
+use zenith_core::Game;
+
 /// Item class, exactly as the game writes it in a copied item, to the id of
 /// a trade item category. Gear, jewels, flasks, grafts and viscera only.
 pub const CLASSES: &[(&str, &str)] = &[
@@ -52,6 +54,58 @@ pub const CLASSES: &[(&str, &str)] = &[
     ("Viscera", "viscera"),
 ];
 
+/// The PoE 2 table: the same, for the classes of Path of Exile 2 (no grafts, no tinctures; it
+/// adds foci, bucklers, talismans, charms, waystones, tablets, relics and omens).
+pub const CLASSES_POE2: &[(&str, &str)] = &[
+    ("Claws", "weapon.claw"),
+    ("Daggers", "weapon.dagger"),
+    ("One Hand Swords", "weapon.onesword"),
+    ("One Hand Axes", "weapon.oneaxe"),
+    ("One Hand Maces", "weapon.onemace"),
+    ("Spears", "weapon.spear"),
+    ("Flails", "weapon.flail"),
+    ("Two Hand Swords", "weapon.twosword"),
+    ("Two Hand Axes", "weapon.twoaxe"),
+    ("Two Hand Maces", "weapon.twomace"),
+    ("Quarterstaves", "weapon.warstaff"),
+    ("Talismans", "weapon.talisman"),
+    ("Bows", "weapon.bow"),
+    ("Crossbows", "weapon.crossbow"),
+    ("Wands", "weapon.wand"),
+    ("Sceptres", "weapon.sceptre"),
+    ("Staves", "weapon.staff"),
+    ("Fishing Rods", "weapon.rod"),
+    ("Helmets", "armour.helmet"),
+    ("Body Armours", "armour.chest"),
+    ("Gloves", "armour.gloves"),
+    ("Boots", "armour.boots"),
+    ("Quivers", "armour.quiver"),
+    ("Shields", "armour.shield"),
+    ("Foci", "armour.focus"),
+    ("Bucklers", "armour.buckler"),
+    ("Amulets", "accessory.amulet"),
+    ("Belts", "accessory.belt"),
+    ("Rings", "accessory.ring"),
+    ("Jewels", "jewel"),
+    ("Life Flasks", "flask.life"),
+    ("Mana Flasks", "flask.mana"),
+    ("Charms", "flask.charm"),
+    ("Waystones", "map.waystone"),
+    ("Tablet", "map.tablet"),
+    ("Relics", "sanctum.relic"),
+    ("Skill Gems", "gem.activegem"),
+    ("Support Gems", "gem.supportgem"),
+    ("Omen", "currency.omen"),
+];
+
+/// The class table of a game.
+pub fn classes_for(game: Game) -> &'static [(&'static str, &'static str)] {
+    match game {
+        Game::Poe1 => CLASSES,
+        Game::Poe2 => CLASSES_POE2,
+    }
+}
+
 /// The class whose trade category is under armour although none of its
 /// modifiers is local: a quiver has neither defences nor damage of its own.
 const QUIVERS: &str = "Quivers";
@@ -59,7 +113,12 @@ const QUIVERS: &str = "Quivers";
 /// The trade category of an item class, when the table has it. The class
 /// is compared as written: `Body Armours`, not `Body Armour`.
 pub fn category(class: &str) -> Option<&'static str> {
-    CLASSES
+    category_for(Game::Poe1, class)
+}
+
+/// [`category`] in the table of a game.
+pub fn category_for(game: Game, class: &str) -> Option<&'static str> {
+    classes_for(game)
         .iter()
         .find(|(known, _)| *known == class)
         .map(|(_, id)| *id)
@@ -69,6 +128,11 @@ pub fn category(class: &str) -> Option<&'static str> {
 /// site writes with ` (Local)`: true for the weapon and armour classes of
 /// the table, quivers excepted.
 pub fn is_local_class(class: &str) -> bool {
+    is_local_class_for(Game::Poe1, class)
+}
+
+/// [`is_local_class`] in the table of a game.
+pub fn is_local_class_for(game: Game, class: &str) -> bool {
     class != QUIVERS
-        && category(class).is_some_and(|id| id.starts_with("weapon.") || id.starts_with("armour."))
+        && category_for(game, class).is_some_and(|id| id.starts_with("weapon.") || id.starts_with("armour."))
 }

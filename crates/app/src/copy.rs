@@ -9,6 +9,7 @@
 //! where it is tested; here it is only handed to Windows. No test calls anything here but
 //! `is_game_title`: the game may be running, and nothing here has ever been run by a test.
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
@@ -21,13 +22,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VIRTUAL_KEY,
     VK_CONTROL, VK_LEFT, VK_RIGHT,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetForegroundWindow, GetWindowTextW};
+use zenith_core::Game;
 
 use crate::keys::{self, Stroke};
 use crate::stash;
 
-/// The game's window title, whole.
-const GAME_TITLE: &str = "Path of Exile";
+/// The index of the game last seen in front: where `find_game_window` looks first.
+static LAST_GAME: AtomicU8 = AtomicU8::new(0);
 
 /// How long the game gets to read a command off the clipboard before the clipboard gets its
 /// own text back.
@@ -56,23 +58,44 @@ pub enum CopyError {
     NotText,
 }
 
-pub fn is_game_title(title: &str) -> bool {
-    title == GAME_TITLE
+#[cfg(test)]
+fn is_game_title(title: &str) -> bool {
+    Game::from_title(title).is_some()
 }
 
-/// The foreground window, when its title is exactly the game's. Reading the title of another
+/// The game whose window is in front, by its exact title. Reading the title of another
 /// program's window sends that window no message.
-pub fn game_window() -> Option<HWND> {
+pub fn game_in_front() -> Option<Game> {
+    front().map(|(_, game)| game)
+}
+
+fn front() -> Option<(HWND, Game)> {
     let window = unsafe { GetForegroundWindow() };
     // Room for more than the title: a longer one must not be cut down to a match.
     let mut buf = [0u16; 64];
     let len = unsafe { GetWindowTextW(window, &mut buf) }.max(0) as usize;
-    is_game_title(&String::from_utf16_lossy(&buf[..len])).then_some(window)
+    let game = Game::from_title(&String::from_utf16_lossy(&buf[..len]))?;
+    LAST_GAME.store(game.index() as u8, Ordering::Relaxed);
+    Some((window, game))
 }
 
-/// Whether the foreground window is the game.
+/// The foreground window, when its title is exactly a game's.
+pub fn game_window() -> Option<HWND> {
+    front().map(|(window, _)| window)
+}
+
+/// Whether the foreground window is a game.
 pub fn foreground_is_game() -> bool {
     game_window().is_some()
+}
+
+/// The window of a game, in front or not: the title of the game last seen in front first, then
+/// the other's.
+pub fn find_game_window() -> Option<HWND> {
+    let last = Game::ALL.get(LAST_GAME.load(Ordering::Relaxed) as usize).copied().unwrap_or(Game::Poe1);
+    [last, if last == Game::Poe1 { Game::Poe2 } else { Game::Poe1 }]
+        .into_iter()
+        .find_map(|game| unsafe { FindWindowW(None, &windows::core::HSTRING::from(game.title())) }.ok())
 }
 
 /// Makes the game copy the item under the cursor and returns the text it put on the clipboard.
@@ -82,20 +105,20 @@ pub fn foreground_is_game() -> bool {
 /// otherwise with a Ctrl pressed and released around the C, after the release of any other
 /// modifier that is held (Alt+W): see `keys::copy_strokes`. One batch of input is sent at most
 /// and the clipboard is read at most once. Blocks for up to about 350 ms.
-pub fn copy_hovered_item() -> Result<String, CopyError> {
+pub fn copy_hovered_item() -> Result<(Game, String), CopyError> {
     copy_with(keys::copy_strokes)
 }
 
 /// The same with the game's advanced copy (Ctrl+Alt+C): each mod also says its prefix or suffix
 /// and its tier.
-pub fn copy_hovered_item_advanced() -> Result<String, CopyError> {
+pub fn copy_hovered_item_advanced() -> Result<(Game, String), CopyError> {
     copy_with(keys::advanced_copy_strokes)
 }
 
-fn copy_with(strokes: fn(&[u16]) -> Vec<keys::Stroke>) -> Result<String, CopyError> {
-    if !foreground_is_game() {
+fn copy_with(strokes: fn(&[u16]) -> Vec<keys::Stroke>) -> Result<(Game, String), CopyError> {
+    let Some(game) = game_in_front() else {
         return Err(CopyError::GameNotForeground);
-    }
+    };
     let before = unsafe { GetClipboardSequenceNumber() };
     if !send(&strokes(&held_modifiers())) {
         return Err(CopyError::Timeout);
@@ -107,7 +130,7 @@ fn copy_with(strokes: fn(&[u16]) -> Vec<keys::Stroke>) -> Result<String, CopyErr
         }
         std::thread::sleep(COPY_POLL);
     }
-    read_clipboard_text()
+    read_clipboard_text().map(|text| (game, text))
 }
 
 /// Why an arrow key was not sent for a notch of the wheel, or a command for its key.

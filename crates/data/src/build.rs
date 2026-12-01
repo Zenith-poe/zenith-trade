@@ -6,7 +6,9 @@ use std::fmt;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::classes::CLASSES;
+use zenith_core::Game;
+
+use crate::classes::classes_for;
 use crate::pack::Pack;
 
 /// Which list could not be used, and why.
@@ -98,10 +100,21 @@ pub fn build(
     filters_json: &str,
     built: &str,
 ) -> Result<Pack, BuildError> {
+    build_for(Game::Poe1, stats_json, items_json, filters_json, built)
+}
+
+/// [`build`] for one game: the class table is the game's own.
+pub fn build_for(
+    game: Game,
+    stats_json: &str,
+    items_json: &str,
+    filters_json: &str,
+    built: &str,
+) -> Result<Pack, BuildError> {
     let stats = stats(stats_json).map_err(BuildError::Stats)?;
     let (bases, uniques, gems, blight_areas) = items(items_json).map_err(BuildError::Items)?;
     let known = category_ids(filters_json).map_err(BuildError::Filters)?;
-    let categories = CLASSES
+    let categories = classes_for(game)
         .iter()
         .filter(|(_, id)| known.contains(*id))
         .map(|(class, id)| ((*class).to_owned(), (*id).to_owned()))

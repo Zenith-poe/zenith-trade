@@ -26,7 +26,7 @@ use zenith_core::matching::Slack;
 pub const VARIABLE: &str = "ZENITH_CONFIG";
 
 /// The keys of the file that are written from here. Every other key is left as it is.
-const OWN_KEYS: [&str; 10] = ["status", "currency", "listed", "stash_scroll", "map_bulk", "theme", "marker", "league", "default_min", "item_cards"];
+const OWN_KEYS: [&str; 11] = ["status", "currency", "listed", "stash_scroll", "map_bulk", "theme", "marker", "league", "league_poe2", "default_min", "item_cards"];
 
 /// How "any" is written for a setting that is pinned to no value at all.
 const ANY: &str = "any";
@@ -77,6 +77,8 @@ pub struct Config {
     pub marker: Marker,
     /// The league to price in, in place of the current trade league.
     pub league: Option<League>,
+    /// The same for PoE 2.
+    pub league_poe2: Option<League>,
     /// How far under the item's value a filter's minimum starts; its exact value when the file
     /// says nothing.
     pub slack: Slack,
@@ -93,7 +95,7 @@ impl Default for Config {
 
 impl Config {
     /// Nothing pinned, and the stash scroll on: what no file gives.
-    pub const NONE: Self = Self { status: None, currency: None, listed: None, stash_scroll: true, map_bulk: false, theme: Theme::Forge, marker: Marker::Bar, league: None, slack: Slack::Exact, item_cards: false };
+    pub const NONE: Self = Self { status: None, currency: None, listed: None, stash_scroll: true, map_bulk: false, theme: Theme::Forge, marker: Marker::Bar, league: None, league_poe2: None, slack: Slack::Exact, item_cards: false };
 
     pub fn pinned(&self, setting: Setting) -> bool {
         match setting {
@@ -181,6 +183,9 @@ impl Config {
         }
         if let Some(league) = self.league {
             pins.insert("league".into(), Value::from(league.as_str()));
+        }
+        if let Some(league) = self.league_poe2 {
+            pins.insert("league_poe2".into(), Value::from(league.as_str()));
         }
         if self.slack != Slack::Exact {
             pins.insert("default_min".into(), Value::from(self.slack.percent()));
@@ -277,6 +282,10 @@ impl Config {
                 "league" => {
                     config.league = value.as_str().and_then(League::new);
                     config.league.is_some()
+                }
+                "league_poe2" => {
+                    config.league_poe2 = value.as_str().and_then(League::new);
+                    config.league_poe2.is_some()
                 }
                 // Yes or no; anything else leaves it off.
                 "item_cards" => {

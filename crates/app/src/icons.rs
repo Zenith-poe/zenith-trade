@@ -9,24 +9,40 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
+use zenith_core::Game;
 use zenith_trade::exchange::{image_url, images};
 
 enum Slot {
     Loading,
     Ready(Arc<ColorImage>),
-    Missing,
+    /// Not found; `by_url` when the picture's own address was tried too.
+    Missing { by_url: bool },
+}
+
+/// Whether a call should start a download: nothing was tried for the key yet, or only the static
+/// data was and the picture's own address has come since (a boss's loot is drawn before its
+/// addresses arrive).
+fn starts(slot: Option<&Slot>, url: Option<&str>) -> bool {
+    match slot {
+        None => true,
+        Some(Slot::Missing { by_url: false }) => url.is_some(),
+        Some(_) => false,
+    }
 }
 
 static SLOTS: Mutex<Option<HashMap<String, Slot>>> = Mutex::new(None);
 /// The static data's images, fetched once.
 type Index = HashMap<String, (String, String)>;
 static INDEX: OnceLock<Mutex<Option<Index>>> = OnceLock::new();
+/// The second game's, fetched at its first icon only.
+static INDEX_POE2: OnceLock<Mutex<Option<Index>>> = OnceLock::new();
 
 /// The exchange id a name of the panel stands for (`div` is `divine`).
 pub fn id_of(unit: &str) -> &str {
     match unit {
         "div" => "divine",
         "c" => "chaos",
+        "ex" => "exalted",
         other => other,
     }
 }
@@ -50,24 +66,71 @@ pub fn cache_path(dir: &Path, key: &str) -> Option<PathBuf> {
     Some(dir.join(format!("{name}.png")))
 }
 
+/// The trade site's static data of a game: where its currency pictures are listed.
+fn static_path(game: Game) -> &'static str {
+    match game {
+        Game::Poe1 => "/api/trade/data/static",
+        Game::Poe2 => "/api/trade2/data/static",
+    }
+}
+
+/// The key a game keeps a picture under, apart from the other game's even for one name. The
+/// first game's keys (and cache files) are as they always were.
+fn scoped(game: Game, key: &str) -> String {
+    match game {
+        Game::Poe1 => key.to_owned(),
+        Game::Poe2 => format!("poe2:{key}"),
+    }
+}
+
+/// The game and the plain key of a [`scoped`] one.
+fn split(key: &str) -> (Game, &str) {
+    match key.strip_prefix("poe2:") {
+        Some(plain) => (Game::Poe2, plain),
+        None => (Game::Poe1, key),
+    }
+}
+
 /// The icon of `key` as a texture of `ctx`, once it is there. The first call starts the
 /// download if the cache has no file; `None` until then, and for good when it failed.
-pub fn get(ctx: &egui::Context, key: &str) -> Option<TextureId> {
-    get_with(ctx, key, None)
+pub fn get(ctx: &egui::Context, game: Game, key: &str) -> Option<TextureId> {
+    get_with(ctx, game, key, None)
 }
 
 /// The same for an item that is not in the static data (a unique): `url` is the picture's own
 /// address, as the trade site's listings give it, and `key` the name it is kept under.
-pub fn get_url(ctx: &egui::Context, key: &str, url: &str) -> Option<TextureId> {
-    get_with(ctx, key, Some(url))
+pub fn get_url(ctx: &egui::Context, game: Game, key: &str, url: &str) -> Option<TextureId> {
+    get_with(ctx, game, key, Some(url))
 }
 
 /// Where poe.ninja lists the pictures of the uniques, by overview type.
 const UNIQUE_SOURCE: &str = "https://poe.ninja/poe1/api/economy/stash/current/item/overview";
+/// The same for the second game.
+const UNIQUE_SOURCE_POE2: &str = "https://poe.ninja/poe2/api/economy/stash/current/item/overview";
 /// A cached map of pictures is fetched again after this long.
 const UNIQUE_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
-/// The poe.ninja overview that lists the uniques of an item class.
+/// The poe.ninja overview that lists the uniques of an item class, in `game` (the second game's
+/// types are plural, and it has classes the first does not).
+pub fn unique_type_for(game: Game, class: &str) -> Option<&'static str> {
+    if game == Game::Poe1 {
+        return unique_type(class);
+    }
+    Some(match class {
+        "Rings" | "Amulets" | "Belts" => "UniqueAccessories",
+        "Helmets" | "Body Armours" | "Gloves" | "Boots" | "Shields" | "Quivers" | "Foci" | "Bucklers" => "UniqueArmours",
+        "Jewels" => "UniqueJewels",
+        "Life Flasks" | "Mana Flasks" => "UniqueFlasks",
+        "Charms" => "UniqueCharms",
+        "Tablet" | "Tablets" => "UniqueTablets",
+        "Relics" => "UniqueSanctumRelics",
+        "Bows" | "Claws" | "Daggers" | "Wands" | "Sceptres" | "Staves" | "Quarterstaves" | "Spears" | "Crossbows" | "Flails" | "Talismans" | "One Hand Swords"
+        | "Two Hand Swords" | "One Hand Axes" | "Two Hand Axes" | "One Hand Maces" | "Two Hand Maces" | "Fishing Rods" => "UniqueWeapons",
+        _ => return None,
+    })
+}
+
+/// The poe.ninja overview that lists the uniques of a first-game item class.
 pub fn unique_type(class: &str) -> Option<&'static str> {
     Some(match class {
         "Rings" | "Amulets" | "Belts" => "UniqueAccessory",
@@ -121,16 +184,50 @@ fn is_currency_kind(kind: &str) -> bool {
     matches!(kind, "Currency" | "Fragment")
 }
 
+/// The overview address of the uniques of a game.
+fn unique_source(game: Game) -> &'static str {
+    match game {
+        Game::Poe1 => UNIQUE_SOURCE,
+        Game::Poe2 => UNIQUE_SOURCE_POE2,
+    }
+}
+
+/// The cache file of the pictures of one overview type and league; the second game's has its own.
+fn cache_name(game: Game, league: &str, kind: &str) -> String {
+    let safe: String = league.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    match game {
+        Game::Poe1 => format!("unique-icons-{kind}-{safe}.json"),
+        Game::Poe2 => format!("unique-icons-poe2-{kind}-{safe}.json"),
+    }
+}
+
 /// The pictures of one overview type (uniques, skill gems, currencies, fragments), read from the
 /// cache file in `dir` when it is under a day old, else fetched (and the file written): one
 /// request per kind and league. Empty when it can be neither.
-pub fn unique_icons(dir: &Path, league: &str, kind: &str, user_agent: &str) -> std::collections::HashMap<String, String> {
-    let safe: String = league.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-    let file = dir.join(format!("unique-icons-{kind}-{safe}.json"));
+pub fn unique_icons(dir: &Path, game: Game, league: &str, kind: &str, user_agent: &str) -> std::collections::HashMap<String, String> {
+    unique_icons_with(dir, game, league, kind, || fetch_overview(game, league, kind, user_agent))
+}
+
+type IconMap = std::collections::HashMap<String, String>;
+
+/// `unique_icons` with the download as `fetch`: `None` when the request failed (nothing is kept,
+/// the next check asks again), a map, empty or not, when it was answered (kept for a day, so a
+/// type nobody lists is not asked for at every check).
+fn unique_icons_with(dir: &Path, game: Game, league: &str, kind: &str, fetch: impl FnOnce() -> Option<IconMap>) -> IconMap {
+    let file = dir.join(cache_name(game, league, kind));
     let fresh = std::fs::metadata(&file).and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age < UNIQUE_MAX_AGE);
     if fresh && let Some(map) = std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str(&text).ok()) {
         return map;
     }
+    let Some(map) = fetch() else { return IconMap::default() };
+    let _ = std::fs::create_dir_all(dir);
+    if let Ok(text) = serde_json::to_string(&map) {
+        let _ = std::fs::write(&file, text);
+    }
+    map
+}
+
+fn fetch_overview(game: Game, league: &str, kind: &str, user_agent: &str) -> Option<IconMap> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .user_agent(user_agent)
         .max_redirects(0)
@@ -138,16 +235,9 @@ pub fn unique_icons(dir: &Path, league: &str, kind: &str, user_agent: &str) -> s
         .build()
         .into();
     let currency = is_currency_kind(kind);
-    let source = if currency { CURRENCY_SOURCE } else { UNIQUE_SOURCE };
-    let body = agent.get(source).query("league", league).query("type", kind).call().ok().and_then(|mut response| response.body_mut().with_config().limit(16 * 1024 * 1024).read_to_string().ok());
-    let map = body.map(|body| if currency { parse_currency_icons(&body) } else { parse_unique_icons(&body) }).unwrap_or_default();
-    if !map.is_empty() {
-        let _ = std::fs::create_dir_all(dir);
-        if let Ok(text) = serde_json::to_string(&map) {
-            let _ = std::fs::write(&file, text);
-        }
-    }
-    map
+    let source = if currency { CURRENCY_SOURCE } else { unique_source(game) };
+    let body = agent.get(source).query("league", league).query("type", kind).call().ok().and_then(|mut response| response.body_mut().with_config().limit(16 * 1024 * 1024).read_to_string().ok())?;
+    Some(if currency { parse_currency_icons(&body) } else { parse_unique_icons(&body) })
 }
 
 /// The wiki file of an influence's item symbol (or of the Breach logo, for `Breach`), by the label
@@ -176,7 +266,7 @@ pub fn symbol_file(label: &str) -> Option<&'static str> {
 /// community wiki, once, and is kept in the cache like the other icons.
 pub fn symbol(ctx: &egui::Context, label: &str) -> Option<TextureId> {
     let file = symbol_file(label)?;
-    get_with(ctx, &format!("wiki-{}", label.to_lowercase().replace(' ', "-")), Some(&format!("wiki:{file}")))
+    get_with(ctx, Game::Poe1, &format!("wiki-{}", label.to_lowercase().replace(' ', "-")), Some(&format!("wiki:{file}")))
 }
 
 /// The address that tells where a wiki file is.
@@ -191,35 +281,38 @@ fn wiki_image_url(answer: &str) -> Option<String> {
     pages.values().find_map(|page| page.pointer("/imageinfo/0/url")?.as_str().map(str::to_owned)).filter(|url| url.starts_with("https://"))
 }
 
-fn get_with(ctx: &egui::Context, key: &str, url: Option<&str>) -> Option<TextureId> {
+fn get_with(ctx: &egui::Context, game: Game, key: &str, url: Option<&str>) -> Option<TextureId> {
     if cfg!(test) {
         return None;
     }
-    let key = id_of(key);
+    let scoped_key = scoped(game, id_of(key));
+    let key = scoped_key.as_str();
     let id = egui::Id::unique(("zenith-icon", key));
     if let Some(handle) = ctx.data(|data| data.get_temp::<TextureHandle>(id)) {
         return Some(handle.id());
     }
     let mut guard = SLOTS.lock().ok()?;
     let slots = guard.get_or_insert_with(HashMap::new);
-    if !slots.contains_key(key) {
+    if starts(slots.get(key), url) {
         // A file already in the cache is a few kilobytes: read here. Only the network waits.
         let cached = cache_dir()
             .and_then(|dir| cache_path(&dir, key))
             .and_then(|path| std::fs::read(path).ok())
             .and_then(|bytes| decode(&bytes).ok())
-            .map(|image| fit(key, image));
+            .map(|image| fit(split(key).1, trimmed(key, url, image)));
         if let Some(image) = cached {
             slots.insert(key.to_owned(), Slot::Ready(Arc::new(image)));
         } else {
             slots.insert(key.to_owned(), Slot::Loading);
+            let by_url = url.is_some();
             let (ctx, key, url) = (ctx.clone(), key.to_owned(), url.map(str::to_owned));
             let started = std::thread::Builder::new().name("zenith-icon".into()).spawn(move || {
                 let slot = match download_from(&key, url.as_deref()) {
-                    Ok(image) => Slot::Ready(Arc::new(fit(&key, image))),
+                    // Only the static data's pictures (currency) are trimmed: item art keeps its frame.
+                    Ok(image) => Slot::Ready(Arc::new(fit(split(&key).1, trimmed(&key, url.as_deref(), image)))),
                     Err(error) => {
                         log!("icon {key}: {error}");
-                        Slot::Missing
+                        Slot::Missing { by_url }
                     }
                 };
                 if let Ok(mut slots) = SLOTS.lock() {
@@ -239,7 +332,7 @@ fn get_with(ctx: &egui::Context, key: &str, url: Option<&str>) -> Option<Texture
             ctx.data_mut(|data| data.insert_temp(id, handle));
             Some(texture)
         }
-        Some(Slot::Loading | Slot::Missing) | None => None,
+        Some(Slot::Loading | Slot::Missing { .. }) | None => None,
     }
 }
 
@@ -278,22 +371,27 @@ fn download_from(key: &str, url: Option<&str>) -> Result<ColorImage, String> {
         let _ = std::fs::write(&path, &bytes);
         return Ok(decoded);
     }
-    let index = INDEX.get_or_init(|| Mutex::new(None));
+    let (game, name) = split(key);
+    let index = match game {
+        Game::Poe1 => &INDEX,
+        Game::Poe2 => &INDEX_POE2,
+    }
+    .get_or_init(|| Mutex::new(None));
     let (id, image) = {
         let mut index = index.lock().map_err(|_| "poisoned")?;
         if index.is_none() {
-            let url = format!("{}/api/trade/data/static", zenith_trade::client::BASE_URL);
+            let url = format!("{}{}", zenith_trade::client::BASE_URL, static_path(game));
             let text = String::from_utf8(fetch(&agent, &url)?).map_err(|_| "static data is not text")?;
             let json = serde_json::from_str(&text).map_err(|_| "static data is not JSON")?;
             *index = Some(images(&json));
         }
-        index.as_ref().and_then(|index| index.get(&key.to_lowercase())).cloned().ok_or("not in the static data")?
+        index.as_ref().and_then(|index| index.get(&name.to_lowercase())).cloned().ok_or("not in the static data")?
     };
     let bytes = fetch(&agent, &image_url(&image))?;
     let decoded = decode(&bytes)?;
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     // Written under the key and under the exchange id, so the next run finds either.
-    for name in [path.clone(), cache_path(&dir, &id).unwrap_or(path)] {
+    for name in [path.clone(), cache_path(&dir, &scoped(game, &id)).unwrap_or(path)] {
         let _ = std::fs::write(name, &bytes);
     }
     Ok(decoded)
@@ -318,6 +416,49 @@ fn fit(key: &str, image: ColorImage) -> ColorImage {
         for x in 0..w {
             out.pixels[y * side + left + x] = image.pixels[y * width + x0 + x];
         }
+    }
+    out
+}
+
+/// The alpha up to which a pixel is the faint glow around an icon, not the icon.
+const FAINT: u8 = 32;
+
+/// The picture of the second game's static data, trimmed; anything else as it is. The first game's
+/// icons already fill their slot (trimming would make chaos 14 % larger than it has always been),
+/// and a picture with its own address is item art, which keeps its frame.
+fn trimmed(key: &str, url: Option<&str>, image: ColorImage) -> ColorImage {
+    if url.is_none() && split(key).0 == Game::Poe2 {
+        trim(image)
+    } else {
+        image
+    }
+}
+
+/// `image` cut to the box of its visible pixels, with one clear pixel around it, so that an icon
+/// with wide transparent margins fills its slot as the others do. An image with nothing visible
+/// is left as it is, and the margin never goes past the edges.
+fn trim(image: ColorImage) -> ColorImage {
+    let [width, height] = image.size;
+    let (mut x0, mut y0, mut x1, mut y1) = (width, height, 0, 0);
+    for y in 0..height {
+        for x in 0..width {
+            if image.pixels[y * width + x].a() > FAINT {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+            }
+        }
+    }
+    if x0 >= x1 {
+        return image;
+    }
+    let (x0, y0, x1, y1) = (x0.saturating_sub(1), y0.saturating_sub(1), (x1 + 1).min(width), (y1 + 1).min(height));
+    if (x0, y0, x1, y1) == (0, 0, width, height) {
+        return image;
+    }
+    let (w, h) = (x1 - x0, y1 - y0);
+    let mut out = ColorImage::new([w, h], vec![egui::Color32::TRANSPARENT; w * h]);
+    for y in 0..h {
+        let from = (y0 + y) * width + x0;
+        out.pixels[y * w..(y + 1) * w].copy_from_slice(&image.pixels[from..from + w]);
     }
     out
 }

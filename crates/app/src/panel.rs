@@ -228,6 +228,8 @@ struct Pen<'a> {
     hair: f32,
     /// Physical pixels per point.
     ppp: f32,
+    /// The game of the item shown: its pictures are not the other game's.
+    game: zenith_core::Game,
 }
 
 impl Pen<'_> {
@@ -475,7 +477,7 @@ impl Pen<'_> {
             }
         };
         for word in text.split(' ') {
-            let texture = matches!(word, "div" | "divine" | "c" | "chaos").then(|| icons::get(self.ctx, word)).flatten();
+            let texture = is_unit_word(word).then(|| icons::get(self.ctx, self.game, word)).flatten();
             match texture {
                 Some(texture) => {
                     flush(&mut buffer, &mut parts, &mut w);
@@ -497,7 +499,7 @@ impl Pen<'_> {
 
     /// One currency: its icon once there, else `fallback`, its name as text.
     fn unit(&self, id: &str, fallback: Txt, font: f32, icon: f32) -> Rich {
-        match icons::get(self.ctx, id) {
+        match icons::get(self.ctx, self.game, id) {
             Some(texture) => Rich { parts: vec![Part::Icon(texture)], w: icon, icon, font },
             None => Rich { w: fallback.w, parts: vec![Part::Text(fallback)], icon, font },
         }
@@ -530,6 +532,11 @@ impl Pen<'_> {
     fn draw_rich_right(&self, r: &Rich, right: f32, baseline: f32) {
         self.draw_rich(r, right - r.w, baseline);
     }
+}
+
+/// Whether `word` of a line is a currency unit drawn as its icon.
+fn is_unit_word(word: &str) -> bool {
+    matches!(word, "div" | "divine" | "c" | "chaos" | "ex" | "exalted")
 }
 
 /// Space between an icon and the text beside it.
@@ -836,7 +843,7 @@ pub fn show(ui: &mut egui::Ui, view: &View, face: &Face<'_>, now: i64, beat: f32
     if let Some(cards) = cards {
         let ppp = ui.ctx().pixels_per_point();
         let hair = (ppp.floor().max(1.0)) / ppp;
-        let pen = Pen { ctx: ui.ctx(), p: Some(&painter), o: corner.to_vec2(), hair, ppp };
+        let pen = Pen { ctx: ui.ctx(), p: Some(&painter), o: corner.to_vec2(), hair, ppp, game: view.check().map_or(zenith_core::Game::Poe1, |check| check.game) };
         card_room = Some(match room {
             Some(_) => 0.0,
             // The advanced look is the taller one: the room is made for it.
@@ -868,6 +875,16 @@ pub fn show(ui: &mut egui::Ui, view: &View, face: &Face<'_>, now: i64, beat: f32
     for (index, pin) in pins.iter().enumerate() {
         if ui.interact(pin.rect, ui.scope_id().with(("pin", index)), egui::Sense::CLICK).clicked() {
             pinned.push(pin.setting);
+        }
+    }
+    if let Some(rect) = ui.ctx().data(|data| data.get_temp::<Rect>(rate_zone_id())) {
+        let response = ui.interact(rect, ui.scope_id().with("rate"), egui::Sense::CLICK);
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if response.clicked() {
+            let now = rate_in_chaos(ui.ctx());
+            ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("zenith-rate-chaos"), !now));
         }
     }
     for track in &tracks {
@@ -993,7 +1010,7 @@ fn lay(
 ) -> Painted {
     let ppp = ctx.pixels_per_point();
     let hair = (ppp.floor().max(1.0)) / ppp;
-    let pen = Pen { ctx, p, o: origin.to_vec2() + vec2(hair, hair), hair, ppp };
+    let pen = Pen { ctx, p, o: origin.to_vec2() + vec2(hair, hair), hair, ppp, game: view.check().map_or(zenith_core::Game::Poe1, |check| check.game) };
     let frame = Frame { left: 16.0, right: WIDTH - 2.0 * hair - 16.0 };
     let fields = face.fields;
     // An unidentified unique waiting for its pick shows the picker, not a menu of names.
@@ -1030,13 +1047,13 @@ fn lay(
         }
         View::Item(check) => {
             let Outcome { league, listings, loading, problem, .. } = &check.result;
-            let mut y = head(&pen, &frame, &check.item, league.as_deref(), state::rate_text(check.result.quote.as_ref()).as_deref(), (check.plan == Plan::Stack).then(|| quote::name_of(&check.item)));
+            let mut y = head(&pen, &frame, &check.item, league.as_deref(), state::rate_text_in(check.result.quote.as_ref(), rate_in_chaos(pen.ctx)).as_deref(), (check.plan == Plan::Stack).then(|| quote::name_of(&check.item)), crate::check::legacy_note(check));
             let searchable = check.searchable();
             if picking {
                 y = picker(&pen, &frame, y, check, &mut touch);
             } else if check.plan == Plan::Stack {
                 // Priced from the cached list alone: nothing is searched, nothing to edit.
-                y = stack_body(&pen, &frame, y, check, now, &mut touch);
+                y = stack_body(&pen, &frame, y, check, now, beat, &mut touch);
             } else if check.in_bulk() {
                 // A map on the bulk exchange: its chips (Bulk turns back to listings), then the
                 // offers, or why there are none.
@@ -1096,7 +1113,7 @@ fn lay(
                     items_switch(&pen, y, switch, face.pins.item_cards, &mut touch);
                 }
                 let top = y;
-                y = table(&pen, &frame, y, listed, check.item.corrupted, check.item.rarity == Rarity::Gem, *loading, now, beat, shown);
+                y = table(&pen, &frame, y, listed, check.game, check.item.corrupted, check.item.rarity == Rarity::Gem, *loading, now, beat, shown);
                 // Over the table with "Items" on: the item of the row under the pointer.
                 if with_items && face.pins.item_cards && touch.over(pen.r(0.0, top, WIDTH, y - top)) {
                     let rows = top + TABLE_HEAD;
@@ -1243,7 +1260,7 @@ fn picker(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, touch: &mut Touch
     const MAX_TILE: f32 = 132.0;
     const LINE: f32 = 14.0;
     // A unique found in Standard only says so under its name.
-    let legacy = |name: &str| zenith_data::is_legacy_unique(name);
+    let legacy = |name: &str| check.game == zenith_core::Game::Poe1 && zenith_data::is_legacy_unique(name);
     let tag = if check.candidates.iter().any(|name| legacy(name)) { LINE } else { 0.0 };
     let tile_of = |picture: f32| 8.0 + picture + 2.0 + 2.0 * LINE + tag + 8.0;
     // The head above and the Close button under it take about 200.
@@ -1264,7 +1281,7 @@ fn picker(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, touch: &mut Touch
             pen.fill(x, y, tile_w, tile_h, 12, tone_raise());
         }
         let square = Rect::from_min_size(pen.at(x + (tile_w - picture) / 2.0, y + 8.0), vec2(picture, picture));
-        let texture = check.candidate_icons.get(index).and_then(|url| url.as_deref()).and_then(|url| icons::get_url(pen.ctx, name, url));
+        let texture = check.candidate_icons.get(index).and_then(|url| url.as_deref()).and_then(|url| icons::get_url(pen.ctx, pen.game, name, url));
         match texture {
             Some(texture) => pen.picture(texture, square),
             None => {
@@ -1658,9 +1675,29 @@ fn rarity_colour(rarity: &Rarity) -> Color32 {
     }
 }
 
+/// Where the header's currency ratio was drawn this frame, for the click that swaps it.
+fn rate_zone_id() -> egui::Id {
+    egui::Id::unique("zenith-rate-zone")
+}
+
+/// Whether the header's ratio shows chaos rather than the game's base currency; kept for the session.
+fn rate_in_chaos(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(egui::Id::unique("zenith-rate-chaos"))).unwrap_or(false)
+}
+
+/// A small green diamond with a dot in it, for a desecrated mod: shapes only, no art.
+fn desecrated_glyph(pen: &Pen<'_>, cx: f32, cy: f32) {
+    let green = Color32::from_rgb(0x4F, 0xBF, 0x6A);
+    let r = 5.5;
+    let pts = [vec2(0.0, -r), vec2(r, 0.0), vec2(0.0, r), vec2(-r, 0.0)];
+    let centre = pen.at(cx, cy);
+    pen.add(Shape::convex_polygon(pts.map(|d| centre + d).to_vec(), Color32::TRANSPARENT, Stroke::new(1.3, green)));
+    pen.add(Shape::circle_filled(centre, 1.8, green));
+}
+
 /// The rarity and the league, the name, then the base with what else is known of the item.
 /// Returns the y under it.
-fn head(pen: &Pen<'_>, frame: &Frame, item: &Item, league: Option<&str>, rate: Option<&str>, icon: Option<&str>) -> f32 {
+fn head(pen: &Pen<'_>, frame: &Frame, item: &Item, league: Option<&str>, rate: Option<&str>, icon: Option<&str>, note: Option<&str>) -> f32 {
     let (left, right) = (frame.left, frame.right);
     let colour = rarity_colour(&item.rarity);
     let head_base = 14.0 + pen.bl(12.0, 20.0);
@@ -1693,13 +1730,15 @@ fn head(pen: &Pen<'_>, frame: &Frame, item: &Item, league: Option<&str>, rate: O
     }
     if let Some(rate) = &rate {
         pen.draw_rich_right(rate, edge, head_base);
+        // A click on the ratio swaps its currency: the zone is read where the panel has its Ui.
+        pen.ctx.data_mut(|data| data.insert_temp(rate_zone_id(), pen.r(edge - rate.w, head_base - 14.0, rate.w, 20.0)));
     }
 
     // An item without a name line is called by its base.
     let title = item.name.as_deref().unwrap_or(&item.base);
     // A stackable's own icon stands big at the left of its name once it is there.
     let mut name_x = left;
-    if let Some(texture) = icon.and_then(|key| icons::get(pen.ctx, key)) {
+    if let Some(texture) = icon.and_then(|key| icons::get(pen.ctx, pen.game, key)) {
         let rect = Rect::from_min_size(pen.at(left, 33.0), vec2(STACK_ICON, STACK_ICON));
         pen.picture(texture, rect);
         name_x += STACK_ICON + 8.0;
@@ -1726,6 +1765,11 @@ fn head(pen: &Pen<'_>, frame: &Frame, item: &Item, league: Option<&str>, rate: O
     if about.is_empty() {
         return 62.0 + 2.0;
     }
+    // A note on how the item is searched (a Mageblood's repeated legacy) gets a line of its own, in gold.
+    if let Some(note) = note {
+        let text = pen.fitted(note, F::T600, 13.0, tone_gold(), 0.0, right - left);
+        pen.draw(&text, left, 62.0 + 20.0 + pen.bl(13.0, 20.0));
+    }
     // `.base`: one line, its parts 14px apart. The first one gives way when they do not all fit.
     let base_y = 62.0 + pen.bl(13.0, 20.0);
     let rest: Vec<Txt> = about[1..].iter().map(|(s, c)| pen.t(s, F::T400, 13.0, *c)).collect();
@@ -1736,7 +1780,7 @@ fn head(pen: &Pen<'_>, frame: &Frame, item: &Item, league: Option<&str>, rate: O
         pen.draw(t, x, base_y);
         x += t.w + 14.0;
     }
-    62.0 + 20.0 + 2.0
+    62.0 + 20.0 + if note.is_some() { 20.0 } else { 0.0 } + 2.0
 }
 
 /// The side of a stackable's own icon, in the head.
@@ -1967,6 +2011,9 @@ fn mod_rows(pen: &Pen<'_>, frame: &Frame, mut y: f32, check: &Check, face: &Face
             let untiered = matches!(check.plan, Plan::Unique | Plan::Exact { .. });
             // The mark sits in the middle of all the lines of the mod.
             let mark_y = y + (block - ROW) / 2.0;
+            if index == 0 && row.kind.as_deref().is_some_and(|kind| kind.contains("Desecrated")) {
+                desecrated_glyph(pen, frame.left + 15.0, mark_y + ROW / 2.0);
+            }
             if index == 0 && marker == Marker::Badge && special.is_none() {
                 // The tier itself is the badge: filled when the mod is searched.
                 let top = mark_y + (ROW - 17.0) / 2.0;
@@ -2146,7 +2193,7 @@ fn well(pen: &Pen<'_>, look: &Well, x: f32, top: f32, check: &Check, fields: &Fi
     let rest = if look.centred { (right - left - whole.w) / 2.0 } else { right - left - whole.w };
     // What still does not fit is cut at the padding (the caret may stand a pixel into it).
     let clipped = pen.p.map(|p| p.with_clip_rect(pen.r(left - 1.0, top, right - left + 2.0 + hair, height)));
-    let pen = &Pen { ctx: pen.ctx, p: clipped.as_ref(), o: pen.o, hair, ppp: pen.ppp };
+    let pen = &Pen { ctx: pen.ctx, p: clipped.as_ref(), o: pen.o, hair, ppp: pen.ppp, game: pen.game };
 
     if text.is_empty()
         && let Some(bound) = target.bound()
@@ -2281,6 +2328,8 @@ fn option_chips(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, fields: &Fi
             (false, true) => (tone_line(), tone_star()),
             (false, false) => (tone_hair(), tone_mute()),
         };
+        // Searching corrupted items: a red outline and red text.
+        let (border, colour) = if chip.option == ItemOption::Corrupted && chip.label == "Corrupted" { (tone_ember(), tone_ember()) } else { (border, colour) };
         pen.boxed(rect, 12, Color32::TRANSPARENT, border);
         let base = top + (OPT - line_height) / 2.0 + pen.bl(size, line_height);
         if let Some(texture) = symbol {
@@ -2298,7 +2347,11 @@ fn option_chips(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, fields: &Fi
             x += width + OPT_GAP;
             continue;
         }
-        let target = if chip.option == ItemOption::ItemLevel { Target::ItemLevel } else { Target::Quality };
+        let target = match chip.option {
+            ItemOption::ItemLevel => Target::ItemLevel,
+            ItemOption::RuneSockets => Target::RuneSockets,
+            _ => Target::Quality,
+        };
         match (chip.number, chip.on) {
             // The number in its well: a field. The switch is the label before it.
             (Some(_), true) => {
@@ -2973,11 +3026,11 @@ fn figure(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, beat: f32, now: i
             let big = pen.spans(&[(&amount, F::D800, figure)], 42.0, -0.84);
             pen.draw(&big, x, fig_base);
             x += big.w + 8.0;
-            let unit = pen.unit(&estimate.currency, pen.t(state::currency_label(&estimate.currency), F::D700, 22.0, unit), 42.0, 36.0);
+            let unit = pen.unit(&estimate.currency, pen.t(&state::currency_label_in(check.game, &estimate.currency), F::D700, 22.0, unit), 42.0, 36.0);
             pen.draw_rich(&unit, x, fig_base);
             // The same price in the other currency, at the right, when it fits.
             let divine = quote.as_ref().and_then(|quote| quote.divine);
-            if let Some(other) = quote::other_currency(estimate.amount, &estimate.currency, divine) {
+            if let Some(other) = quote::other_currency_in(quote.as_ref().map(|quote| quote.base).unwrap_or_default(), estimate.amount, &estimate.currency, divine) {
                 let other = pen.t(&other, F::T400, 14.0, tone_mute());
                 if x + unit.w + 12.0 < frame.right - other.w {
                     pen.draw_right(&other, frame.right, fig_base);
@@ -2987,7 +3040,7 @@ fn figure(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, beat: f32, now: i
         // Not yet the listings' estimate: the cached price stands in its place, paler.
         None if cached.is_some() => {
             let quote = cached.expect("checked on the line above");
-            let (amount, unit) = quote::range_text(quote.each.unwrap_or_default(), quote.divine);
+            let (amount, unit) = quote::range_text_in(quote.base, quote.each.unwrap_or_default(), quote.divine);
             let big = pen.spans(&[(&amount, F::D800, tone_gold_hi().gamma_multiply(CACHED))], 42.0, -0.84);
             pen.draw(&big, x, fig_base);
             let unit = pen.unit(unit, pen.t(unit, F::D700, 22.0, tone_gold().gamma_multiply(CACHED)), 42.0, 36.0);
@@ -3027,35 +3080,43 @@ fn ninja_line(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, now: i64) -> 
     let Some(quote) = check.result.quote.as_ref().filter(|quote| quote.each.is_some()) else {
         return y;
     };
-    let (amount, unit) = quote::range_text(quote.each.unwrap_or_default(), quote.divine);
+    let (amount, unit) = quote::range_text_in(quote.base, quote.each.unwrap_or_default(), quote.divine);
     let amount = amount.replace('-', "\u{2013}");
     let top = y + 4.0;
-    let cy = top + 13.0;
-    let base = top + pen.bl(15.0, 26.0);
+    // The row is as tall as the picture; the text and the trend sit on its middle line.
+    let row = UNIQUE_ICON.max(26.0);
+    let cy = top + row / 2.0;
+    let pad = (row - 26.0) / 2.0;
+    let base = top + pad + pen.bl(15.0, 26.0);
     let mut x = frame.left;
     // The item's own picture, from the listings, once it is there.
     let name = quote::name_of(&check.item);
-    let texture = check.result.listings.iter().find_map(|listing| listing.icon.as_deref()).and_then(|url| icons::get_url(pen.ctx, name, url));
+    let texture = check.result.listings.iter().find_map(|listing| listing.icon.as_deref()).and_then(|url| icons::get_url(pen.ctx, pen.game, name, url));
     if let Some(texture) = texture {
-        pen.picture(texture, Rect::from_min_size(pen.at(x, cy - 12.0), vec2(24.0, 24.0)));
-        x += 24.0 + 8.0;
-        let stroke = Stroke::new(1.3, tone_mute());
-        let (a, b) = (pen.at(x, cy), pen.at(x + 12.0, cy));
-        pen.add(Shape::line_segment([a, b], stroke));
-        pen.add(Shape::line(vec![b + vec2(-4.0, -3.5), b, b + vec2(-4.0, 3.5)], stroke));
-        x += 12.0 + 8.0;
+        pen.picture(texture, Rect::from_min_size(pen.at(x, cy - UNIQUE_ICON / 2.0), vec2(UNIQUE_ICON, UNIQUE_ICON)));
+        x += UNIQUE_ICON + 8.0;
     }
-    let text = pen.t(&format!("{amount} \u{00D7}"), F::T700, 15.0, tone_gold_hi());
-    pen.draw(&text, x, base);
-    x += text.w + 5.0;
-    let icon = pen.unit(unit, pen.t(unit, F::T700, 15.0, tone_gold()), 15.0, 20.0);
-    pen.draw_rich(&icon, x, base);
+    // Once the trade estimate is up, its price is the one shown: the row keeps the trend only.
+    if state::ninja_price_shown(check.result.estimate.is_some(), state::cached_stands(&check.result)) {
+        if texture.is_some() {
+            let stroke = Stroke::new(1.3, tone_mute());
+            let (a, b) = (pen.at(x, cy), pen.at(x + 12.0, cy));
+            pen.add(Shape::line_segment([a, b], stroke));
+            pen.add(Shape::line(vec![b + vec2(-4.0, -3.5), b, b + vec2(-4.0, 3.5)], stroke));
+            x += 12.0 + 8.0;
+        }
+        let text = pen.t(&format!("{amount} \u{00D7}"), F::T700, 15.0, tone_gold_hi());
+        pen.draw(&text, x, base);
+        x += text.w + 5.0;
+        let icon = pen.unit(unit, pen.t(unit, F::T700, 15.0, tone_gold()), 15.0, 20.0);
+        pen.draw_rich(&icon, x, base);
+    }
 
     let change = state::trend_change(&quote.trend);
     if let Some(change) = change {
         let colour = if change < 0.0 { tone_ember() } else if change > 0.0 { NINJA_UP } else { tone_mute() };
         let label = pen.t(&state::change_text(change), F::T600, 13.0, colour);
-        pen.draw_right(&label, frame.right, top + pen.bl(13.0, 26.0));
+        pen.draw_right(&label, frame.right, top + pad + pen.bl(13.0, 26.0));
         let ax = frame.right - label.w - 8.0;
         let tip = if change < 0.0 { 3.0 } else { -3.0 };
         if change != 0.0 {
@@ -3078,7 +3139,7 @@ fn ninja_line(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, now: i64) -> 
             pen.add(Shape::line(points, Stroke::new(1.2, tone_gold())));
         }
     }
-    let low = top + 26.0 + 1.0;
+    let low = top + row + 1.0;
     let lb = low + pen.bl(11.0, 14.0);
     let (source, red) = quote::source_line(quote, now);
     pen.draw(&pen.t(&format!("cached: {source}"), F::T400, 11.0, if red { tone_ember() } else { tone_mute() }), frame.left, lb);
@@ -3087,6 +3148,9 @@ fn ninja_line(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, now: i64) -> 
     }
     low + 14.0 + 4.0
 }
+
+/// Side of a unique item's own picture in the list-price row (was 24, now about 1.6 times that).
+const UNIQUE_ICON: f32 = 38.0;
 
 /// The green of a price that went up.
 const NINJA_UP: Color32 = Color32::from_rgb(0x7B, 0xC0, 0x8A);
@@ -3151,7 +3215,7 @@ fn rate_row(pen: &Pen<'_>, frame: &Frame, y: f32, label: &str, amount: &str, uni
 /// of the stack, or of one when there is no stack, the source and its age, the price of one and
 /// the other currency, the seven days, and what a divine buys when it buys more than one.
 /// Without a price, the reason in its place.
-fn stack_body(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, now: i64, touch: &mut Touch) -> f32 {
+fn stack_body(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, now: i64, beat: f32, touch: &mut Touch) -> f32 {
     let Outcome { quote, problem, .. } = &check.result;
     let (left, right) = (frame.left, frame.right);
     let Some((quote, each)) = quote.as_ref().and_then(|quote| Some((quote, quote.each?.0))) else {
@@ -3162,7 +3226,7 @@ fn stack_body(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, now: i64, tou
     let total = quote::stack_total(each, check.item.stack);
 
     // `.figure` at 40px: the stack's price, in divine from one divine up.
-    let (amount, unit) = quote::amount_text(total.unwrap_or(each), divine);
+    let (amount, unit) = quote::amount_text_in(quote.base, total.unwrap_or(each), divine);
     let fig_base = y + 2.0 + pen.bl_display(40.0, 44.0);
     let about = pen.t(if total.is_some() { "stack" } else { "each" }, F::T400, 14.0, tone_mute());
     pen.draw(&about, left, fig_base);
@@ -3176,19 +3240,19 @@ fn stack_body(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, now: i64, tou
     let mut y = y + 2.0 + 44.0 + 20.0 + 6.0;
 
     // `.rates`: the price of one, and the stack in the other currency.
-    let (each_text, each_unit) = quote::amount_text(each, divine);
+    let (each_text, each_unit) = quote::amount_text_in(quote.base, each, divine);
     if let Some(total) = total {
         y = rate_row(pen, frame, y, "Each", &each_text, each_unit);
         if let Some(rate) = divine.filter(|rate| *rate > 0.0) {
             y = if unit == "div" {
-                rate_row(pen, frame, y, "Stack in chaos", &state::estimate_text(total), "chaos")
+                rate_row(pen, frame, y, quote::stack_in_label(quote.base), &state::estimate_text(total), quote::base_unit(quote.base))
             } else {
                 rate_row(pen, frame, y, "Stack in divine", &state::estimate_text(total / rate), "div")
             };
         }
     } else if let Some(rate) = divine.filter(|rate| *rate > 0.0) {
         let (label, amount, unit) = if unit == "div" {
-            ("In chaos", state::estimate_text(each), "chaos")
+            (quote::each_in_label(quote.base), state::estimate_text(each), quote::base_unit(quote.base))
         } else {
             ("In divine", state::estimate_text(each / rate), "div")
         };
@@ -3197,7 +3261,10 @@ fn stack_body(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, now: i64, tou
     y += 8.0;
 
     let points: Vec<f64> = quote.trend.iter().flatten().copied().collect();
-    if points.len() >= 2 {
+    if crate::check::is_trade_listed(&check.item) {
+        // Sold through ordinary listings: the cheapest ones stand where the graph would.
+        y = invitation_listings(pen, frame, y, check, now, beat);
+    } else if points.len() >= 2 {
         pen.fill(left, y, right - left, 1.0, 0, tone_hair());
         y = trend(pen, frame, y + 1.0, &quote.trend);
     }
@@ -3208,13 +3275,39 @@ fn stack_body(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, now: i64, tou
         let words = pen.t("1 div buys", F::T400, 14.0, tone_star());
         pen.draw(&words, left, base);
         pen.draw(&pen.t(&count, F::T700, 14.0, tone_gold_hi()), left + words.w + 8.0, base);
-        let rate = format!("1 div = {} chaos", state::estimate_text(divine.unwrap_or_default()));
+        let rate = format!("1 div = {} {}", state::estimate_text(divine.unwrap_or_default()), quote::base_unit(quote.base));
         pen.draw_rich_right(&pen.rich(&rate, F::T400, 12.0, tone_mute(), 13.0), right, y + pen.bl(12.0, 24.0));
         y += 24.0 + 10.0;
     }
     // No live offers under a stackable: what its boss drops stands there when it is known.
     if let Some(loot) = &check.loot {
         y = loot_grid(pen, frame, y, loot, quote.divine, touch);
+    }
+    y
+}
+
+/// The listings an invitation shows: its cheapest ones, in the table of the other searches.
+const INVITATION_LISTINGS: usize = 5;
+
+/// The cheapest listings of an invitation, or while they are asked for, or why there are none.
+fn invitation_listings(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, now: i64, beat: f32) -> f32 {
+    let Outcome { listings, loading, problem, .. } = &check.result;
+    if listings.is_empty() {
+        pen.fill(frame.left, y, frame.right - frame.left, 1.0, 0, tone_hair());
+        let y = y + 1.0;
+        return match problem {
+            Some(problem) if problem == state::NO_LISTINGS => no_listings(pen, frame, y + 6.0) + 4.0,
+            Some(problem) => sentence(pen, frame, problem, y + 6.0) + 2.0,
+            None if *loading => sentence(pen, frame, "Asking the trade site", y + 6.0) + 2.0,
+            None => y,
+        };
+    }
+    let kept = check.kept_listings();
+    let listed = &kept[..kept.len().min(INVITATION_LISTINGS)];
+    let shown = if check.stale { STALE } else { 1.0 };
+    let mut y = table(pen, frame, y, listed, check.game, false, false, *loading, now, beat, shown);
+    if let Some(problem) = problem {
+        y = sentence(pen, frame, problem, y + 2.0) + 2.0;
     }
     y
 }
@@ -3246,8 +3339,8 @@ fn loot_grid(pen: &Pen<'_>, frame: &Frame, y: f32, loot: &crate::check::Loot, di
         let square = Rect::from_min_size(pen.at(x + (tile_w - PICTURE) / 2.0, y + 6.0), vec2(PICTURE, PICTURE));
         // A unique has its own picture address; anything else is in the static data by its name.
         let texture = match drop.icon.as_deref() {
-            Some(url) => icons::get_url(pen.ctx, &drop.name, url),
-            None => icons::get(pen.ctx, &drop.name),
+            Some(url) => icons::get_url(pen.ctx, pen.game, &drop.name, url),
+            None => icons::get(pen.ctx, pen.game, &drop.name),
         };
         match texture {
             Some(texture) => pen.picture(texture, square),
@@ -3264,7 +3357,7 @@ fn loot_grid(pen: &Pen<'_>, frame: &Frame, y: f32, loot: &crate::check::Loot, di
             touch.tips.push((pen.r(x, y, tile_w, tile_h), drop.name.clone()));
         }
         pen.draw(&name, x + (tile_w - name.w) / 2.0, y + 6.0 + PICTURE + 2.0 + pen.bl(10.5, LINE));
-        let (amount, unit) = quote::amount_text(drop.chaos, divine);
+        let (amount, unit) = quote::amount_text_in(zenith_prices::Base::Chaos, drop.chaos, divine);
         let amount = pen.t(&amount, F::T700, PRICE, tone_gold_hi());
         let unit = pen.unit(unit, pen.t(unit, F::T400, PRICE, tone_mute()), PRICE, 16.0);
         let total = amount.w + 4.0 + unit.w;
@@ -3386,6 +3479,7 @@ fn table(
     frame: &Frame,
     mut y: f32,
     listings: &[Listing],
+    game: zenith_core::Game,
     item_corrupted: bool,
     gem: bool,
     loading: bool,
@@ -3424,7 +3518,7 @@ fn table(
         let odd = listing.corrupted != item_corrupted || cheap.get(at).copied().unwrap_or(false);
         // The unit of a marked listing leaves room for the mark before the next column.
         let room = if odd { c_since - 4.0 - MARK - MARK_GAP - (edge + price.w) } else { 44.0 };
-        let name = pen.fitted(state::currency_label(&listing.currency), F::T400, 13.0, dim(tone_mute()), 0.0, room.clamp(0.0, 44.0));
+        let name = pen.fitted(state::currency_label_in(game, &listing.currency), F::T400, 13.0, dim(tone_mute()), 0.0, room.clamp(0.0, 44.0));
         let unit = pen.unit(&listing.currency, name, 13.0, 14.0);
         pen.draw(&price, edge, b);
         pen.draw_rich(&unit, edge + price.w, b);

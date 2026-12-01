@@ -3,8 +3,8 @@
 
 use zenith_core::matching::{BASE_PERCENTILE, at_trade_quality, base_percentile, imbued_filter};
 use zenith_core::{
-    Estimate, Filter, Item, Local, Mod, ModKind, Properties, Rarity, Stats, default_filters, estimate, is_pseudo, match_mod, parse_item,
-    parse_mods, parse_properties, pseudo_totals, unique_filters,
+    Estimate, Filter, Game, Item, Local, Mod, ModKind, Properties, Rarity, Stats, default_filters_for, estimate, is_pseudo, match_mod, parse_item_for,
+    parse_mods, parse_properties, pseudo_totals, unique_filters, is_unrevealed, unrevealed,
 };
 use zenith_data::{Changes, Pack, changes};
 use zenith_trade::{Listing, TradeError};
@@ -32,6 +32,7 @@ pub const NO_GAME_DATA: &str = "Game data is missing: run the data update";
 pub const LOADING_DATA: &str = "Loading game data";
 pub const BROWSER_CHECK: &str =
     "The trade site asks for a browser check. Open it once in your browser, then try again.";
+pub const FORMAT_CHANGED: &str = "The trade site changed its answer: update Zenith";
 pub const NO_LEAGUE_LIST: &str = "Could not load the league list";
 
 /// Everything the panel draws.
@@ -121,6 +122,13 @@ pub fn cached_stands(outcome: &Outcome) -> bool {
     outcome.estimate.is_none() && outcome.listings.is_empty() && !outcome.loading && outcome.problem.as_deref().is_some_and(|problem| problem != NO_LISTINGS)
 }
 
+/// Whether the poe.ninja row of a unique still shows its price. Once the trade estimate is up it
+/// is the price shown, so the row keeps the trend only; while the listings are awaited, or when
+/// the search failed and the cached price stands alone, the row keeps it.
+pub fn ninja_price_shown(estimate_shown: bool, cached_stands: bool) -> bool {
+    !estimate_shown || cached_stands
+}
+
 /// Reads a copied text with what the data pack knows, when there is one. The outcome's `loading`
 /// is set exactly when something is to follow: see the check's `plan`.
 ///
@@ -135,23 +143,36 @@ pub fn cached_stands(outcome: &Outcome) -> bool {
 /// The settings of the search are the built-in ones: see `read_pinned`.
 #[cfg_attr(not(feature = "dev"), allow(dead_code))] // only the console report of `--price` uses it
 pub fn read(text: &str, pack: Option<&Pack>) -> View {
-    read_pinned(text, pack, &Config::default())
+    read_for(text, Game::Poe1, pack)
+}
+
+/// `read` for an item of `game`.
+#[cfg_attr(not(feature = "dev"), allow(dead_code))] // the console report of `--price` and the tests
+pub fn read_for(text: &str, game: Game, pack: Option<&Pack>) -> View {
+    read_pinned_for(text, game, pack, &Config::default())
 }
 
 /// `read`, the check starting from the settings the player pinned: each pinned value in place of
 /// the built-in one.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn read_pinned(text: &str, pack: Option<&Pack>, pins: &Config) -> View {
-    read_with(text, pack, pins, true)
+    read_pinned_for(text, Game::Poe1, pack, pins)
+}
+
+/// `read_pinned` for an item of `game`: its text is read with the game's own rules.
+pub fn read_pinned_for(text: &str, game: Game, pack: Option<&Pack>, pins: &Config) -> View {
+    read_with(text, game, pack, pins, true)
 }
 
 /// `read_pinned`; `cover` is whether the local mods that a total row covers are hidden. The made-up
 /// views of the demo keep them in view, and have no base percentile row.
-fn read_with(text: &str, pack: Option<&Pack>, pins: &Config, cover: bool) -> View {
-    let Ok(item) = parse_item(text) else {
+fn read_with(text: &str, game: Game, pack: Option<&Pack>, pins: &Config, cover: bool) -> View {
+    let Ok(item) = parse_item_for(text, game) else {
         return View::Message(NOT_AN_ITEM.into());
     };
     let unique = item.rarity == Rarity::Unique;
-    let categorised = zenith_data::category(&item.class).is_some();
+    let categorised = zenith_data::category_for(game, &item.class).is_some();
+    let poe1 = game == Game::Poe1;
     // No rarity at all: its one name is its base, and there is no rarity to ask for.
     let exact = item.rarity == Rarity::None && categorised;
     // An unidentified unique has no name line: it is searched by its base, as a unique.
@@ -159,11 +180,12 @@ fn read_with(text: &str, pack: Option<&Pack>, pins: &Config, cover: bool) -> Vie
     let gear = (matches!(item.rarity, Rarity::Normal | Rarity::Magic | Rarity::Rare) && categorised) || exact || (unique && !named_unique && categorised);
     // A magic or rare map is searched on the site; a plain one is priced from the list, by its base.
     // A magic or rare map is searched on the site, by its properties or on the bulk exchange.
-    let map = item.class == "Maps" && matches!(item.rarity, Rarity::Magic | Rarity::Rare);
+    let map = (item.class == "Maps" && matches!(item.rarity, Rarity::Magic | Rarity::Rare))
+        || (!poe1 && item.class == "Waystones" && matches!(item.rarity, Rarity::Normal | Rarity::Magic | Rarity::Rare));
     let mods = if unique || gear || map { parse_mods(&item) } else { Vec::new() };
     // The implicits of a map share one header, each line its own stat: one filter per line.
     let mods = if map { one_line_implicits(mods) } else { mods };
-    let local = local_of(&item.class);
+    let local = local_of_for(game, &item.class);
     let stats = pack.map(|pack| &pack.stats);
     let props = parse_properties(&item);
 
@@ -174,15 +196,25 @@ fn read_with(text: &str, pack: Option<&Pack>, pins: &Config, cover: bool) -> Vie
             filters = unique_weapon_filters(&mods, &props);
         }
         if let Some(stats) = stats {
-            filters.extend(unique_filters(&mods, local, stats));
+            let mut found = unique_filters(&mods, local, stats);
+            if game == Game::Poe2 {
+                // An option stat is asked once, whatever the times it is on the item, and the
+                // legacies of a Mageblood decide its price.
+                let mut seen = std::collections::HashSet::new();
+                found.retain(|filter| !filter.id.contains('|') || seen.insert(filter.id.clone()));
+                for filter in found.iter_mut().filter(|filter| filter.id.starts_with("explicit.stat_264262054|")) {
+                    filter.on = true;
+                }
+            }
+            filters.extend(found);
         }
-        add_base_percentile(&mut filters, &mods, &props, &item.base);
+        add_base_percentile(&mut filters, &mods, &props, &item.base, game);
         (Plan::Unique, None)
-    } else if item.rarity == Rarity::Gem && item.imbued && stats.is_none() {
+    } else if poe1 && item.rarity == Rarity::Gem && item.imbued && stats.is_none() {
         // The support built into an imbued gem is known from the game data only: wait for it,
         // or the first search would ask for any gem of the name.
         (Plan::NeedsData, None)
-    } else if item.rarity == Rarity::Gem {
+    } else if poe1 && item.rarity == Rarity::Gem {
         // By its name; a transfigured gem is its base gem and a discriminator.
         let name = item.name.as_deref().unwrap_or(&item.base);
         let found = pack.and_then(|pack| pack.gems.get(name));
@@ -201,17 +233,26 @@ fn read_with(text: &str, pack: Option<&Pack>, pins: &Config, cover: bool) -> Vie
             Some(pack) => {
                 // What the map adds, on, and its implicits (a conqueror's citadel, a guardian, the
                 // Elder, the Originator's memories), on as well; its mods are there to switch on.
-                filters = default_filters(&mods, &props, Local::None, &pack.stats);
+                filters = default_filters_for(game, &mods, &props, Local::None, &pack.stats);
                 for filter in filters.iter_mut().filter(|filter| !is_property(&filter.id)) {
                     filter.on = filter.id.starts_with("implicit.") || filter.id.starts_with("enchant.");
                 }
+                // A waystone has no conqueror or guardian: a PoE 1 implicit family is never kept.
+                if !poe1 {
+                    filters.retain(|filter| !crate::check::is_any_boss(&filter.id));
+                }
                 // A blighted map is searched as its area, which an older pack does not know.
+                if !poe1 {
+                    // A waystone is searched on its category, by what it adds.
+                    (Plan::Gear { category: crate::check::WAYSTONE_CATEGORY.to_owned(), base: None }, None)
+                } else {
                 match crate::check::blight_of(&item.base) {
                     Some((_, area)) => match pack.blight_areas.get(area) {
                         Some(id) => (Plan::Gear { category: crate::check::MAP_CATEGORY.to_owned(), base: Some(id.clone()) }, None),
                         None => (Plan::NeedsData, None),
                     },
                     None => (Plan::Gear { category: crate::check::MAP_CATEGORY.to_owned(), base: Some(item.base.clone()) }, None),
+                }
                 }
             }
         }
@@ -220,7 +261,7 @@ fn read_with(text: &str, pack: Option<&Pack>, pins: &Config, cover: bool) -> Vie
         match pack {
             None => (Plan::NeedsData, None),
             Some(pack) => {
-                filters = default_filters(&mods, &props, Local::None, &pack.stats);
+                filters = default_filters_for(game, &mods, &props, Local::None, &pack.stats);
                 (Plan::Exact { category: String::new(), base: Some(item.base.clone()) }, None)
             }
         }
@@ -232,9 +273,9 @@ fn read_with(text: &str, pack: Option<&Pack>, pins: &Config, cover: bool) -> Vie
             // The pack keeps the categories the site offers.
             Some(pack) => match pack.categories.get(&item.class) {
                 Some(category) => {
-                    filters = default_filters(&mods, &props, local, &pack.stats);
+                    filters = default_filters_for(game, &mods, &props, local, &pack.stats);
                     if cover {
-                        add_base_percentile(&mut filters, &mods, &props, &item.base);
+                        add_base_percentile(&mut filters, &mods, &props, &item.base, game);
                     }
                     let (category, base) = (category.clone(), base_of(&item, pack));
                     (if exact { Plan::Exact { category, base } } else { Plan::Gear { category, base } }, None)
@@ -277,7 +318,9 @@ fn read_with(text: &str, pack: Option<&Pack>, pins: &Config, cover: bool) -> Vie
         for row in rows.iter_mut().filter(|row| row.kind.is_some() && !row.implicit && row.kind.as_deref() != Some("Enchant")) {
             row.hidden = true;
         }
-        any_boss(&mut rows, &mut filters);
+        if poe1 {
+            any_boss(&mut rows, &mut filters);
+        }
     }
     if exact {
         exact_filters(&mut filters, &rows);
@@ -292,7 +335,7 @@ fn read_with(text: &str, pack: Option<&Pack>, pins: &Config, cover: bool) -> Vie
                 }
             }
         }
-        if let Some(name) = item.name.as_deref().filter(|_| named_unique) {
+        if let Some(name) = item.name.as_deref().filter(|_| named_unique && poe1) {
             mark_variants(&mut rows, &mut filters, &mods, &zenith_data::unique_variants(name));
         }
     }
@@ -308,8 +351,9 @@ fn read_with(text: &str, pack: Option<&Pack>, pins: &Config, cover: bool) -> Vie
         let names = pack.uniques_of(&check.item.base);
         // A unique that no longer drops cannot be what a league's unidentified item is: offered
         // only when the league is Standard, or when nothing else is left.
-        let standard = pins.league.as_ref().is_some_and(|league| league.as_str().contains("Standard"));
-        let dropping: Vec<String> = names.iter().filter(|name| !zenith_data::is_legacy_unique(name)).cloned().collect();
+        let league = if check.game == Game::Poe1 { pins.league.as_ref() } else { pins.league_poe2.as_ref() };
+        let standard = league.is_some_and(|league| league.as_str().contains("Standard"));
+        let dropping: Vec<String> = names.iter().filter(|name| !poe1 || !zenith_data::is_legacy_unique(name)).cloned().collect();
         check.offer_uniques(if standard || dropping.is_empty() { names } else { dropping });
     }
     pins.apply(&mut check.options);
@@ -319,7 +363,11 @@ fn read_with(text: &str, pack: Option<&Pack>, pins: &Config, cover: bool) -> Vie
 
 /// The "Base percentile" row of a piece of armour, switched off, last of the filters (the rows list the properties first): where
 /// its defence lies in the range its base type rolls it in.
-fn add_base_percentile(filters: &mut Vec<Filter>, mods: &[Mod], props: &Properties, base: &str) {
+fn add_base_percentile(filters: &mut Vec<Filter>, mods: &[Mod], props: &Properties, base: &str, game: Game) {
+    // The base defences are PoE 1's: there is no table of PoE 2's.
+    if game != Game::Poe1 {
+        return;
+    }
     let Some(percentile) = base_percentile(mods, props, zenith_data::base_defences(base)) else { return };
     let value = f64::from(percentile);
     filters.push(Filter { id: BASE_PERCENTILE.to_owned(), min: Some(value), max: None, on: false, label: format!("Base percentile {percentile}%"), tier: None });
@@ -345,7 +393,7 @@ fn unique_weapon_filters(mods: &[Mod], props: &Properties) -> Vec<Filter> {
     let damage = |m: &Mod| m.kind != ModKind::Implicit && m.lines.iter().any(|line| line.template.contains("Damage"));
     // A plain copy has no roll ranges: any damage line may roll.
     let rolled = if mods.iter().any(ranged) { mods.iter().any(|m| damage(m) && ranged(m)) } else { mods.iter().any(damage) };
-    let mut filters = default_filters(&[], props, Local::Weapon, &Stats::new());
+    let mut filters = default_filters_for(Game::Poe1, &[], props, Local::Weapon, &Stats::new());
     for filter in &mut filters {
         filter.on = filter.on && rolled && is_damage_row(&filter.id);
     }
@@ -359,10 +407,13 @@ fn is_damage_row(id: &str) -> bool {
 /// Whether a mod of a unique is one of its fixed lines: no value in it rolls, so it is the same
 /// on every copy and changes no price. Only an item copied with its roll ranges can say so; the
 /// others (a plain copy) keep every mod. Sockets, and what is not the unique's own text
-/// (crafted, fractured, enchants, corruption implicits and foulborn mods), always stay.
+/// (crafted, fractured, enchants, corruption implicits, foulborn and desecrated mods), always stay.
 fn is_fixed(m: &Mod) -> bool {
     let own = matches!(m.kind, ModKind::Unique | ModKind::Implicit);
-    own && !m.crafted
+    // A legacy of a Mageblood has no roll, and is what decides its price.
+    let legacy = m.lines.first().is_some_and(|line| line.template.starts_with("Legacy of "));
+    own && !legacy && !m.crafted
+        && !m.desecrated
         && !m.corruption
         && !m.fractured
         && !m.foulborn()
@@ -652,8 +703,10 @@ pub fn quoted(mut view: View, list: Option<&PriceList>, league: Option<&str>) ->
             Some(_) => None,
         };
         check.plan = Plan::Stack;
-        check.loot = list.and_then(|list| quote::loot_of(&check.item, list)).filter(|loot| !loot.drops.is_empty());
-        check.result = Outcome { league: league.map(str::to_owned), quote, problem, ..Outcome::default() };
+        check.loot = list.filter(|_| check.game == Game::Poe1).and_then(|list| quote::loot_of(&check.item, list)).filter(|loot| !loot.drops.is_empty());
+        // An invitation's listings are searched after the price: they are on their way.
+        let loading = crate::check::is_trade_listed(&check.item);
+        check.result = Outcome { league: league.map(str::to_owned), quote, problem, loading, ..Outcome::default() };
     } else if check.searchable() {
         let unique = check.plan == Plan::Unique;
         check.result.quote = quote::quote_of(&check.item, list).map(|mut quote| {
@@ -670,7 +723,17 @@ pub fn quoted(mut view: View, list: Option<&PriceList>, league: Option<&str>) ->
 /// The divine rate for the corner of the header: `1 div = 210 c`. Nothing without a price list.
 pub fn rate_text(quote: Option<&Quote>) -> Option<String> {
     let rate = quote?.divine.filter(|rate| *rate > 0.0)?;
-    Some(format!("1 div = {} c", estimate_text(rate)))
+    Some(format!("1 div = {} {}", estimate_text(rate), quote?.base.short()))
+}
+
+/// [`rate_text`], or with `chaos` the same divine counted in chaos, when the list counts in
+/// another base and knows the price of a chaos orb; the plain rate otherwise.
+pub fn rate_text_in(quote: Option<&Quote>, chaos: bool) -> Option<String> {
+    if chaos && let Some(price) = quote.and_then(|quote| quote.chaos).filter(|price| *price > 0.0) {
+        let divine = quote?.divine.filter(|rate| *rate > 0.0)?;
+        return Some(format!("1 div = {} chaos", estimate_text(divine / price)));
+    }
+    rate_text(quote)
 }
 
 /// The name of a currency paid, as shown.
@@ -716,7 +779,12 @@ pub fn pinned(mut view: View, pins: &Config) -> View {
 
 /// What is known from the copied text alone: the view the panel shows at once.
 pub fn first_view(text: &str, pack: Option<&Pack>) -> View {
-    read_with(text, pack, &Config::default(), false)
+    first_view_in(Game::Poe1, text, pack)
+}
+
+/// [`first_view`] for the game the item was copied from.
+pub fn first_view_in(game: Game, text: &str, pack: Option<&Pack>) -> View {
+    read_with(text, game, pack, &Config::default(), false)
 }
 
 /// The view of a piece of gear that cannot be searched because there is no data pack: its mods
@@ -744,10 +812,16 @@ fn base_of(item: &Item, pack: &Pack) -> Option<String> {
 }
 
 /// Which texts of an item of this class the site lists as local.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn local_of(class: &str) -> Local {
-    match zenith_data::category(class) {
+    local_of_for(Game::Poe1, class)
+}
+
+/// [`local_of`] in the class table of a game.
+pub fn local_of_for(game: Game, class: &str) -> Local {
+    match zenith_data::category_for(game, class) {
         Some(category) if category.starts_with("weapon.") => Local::Weapon,
-        Some(_) if zenith_data::is_local_class(class) => Local::Armour,
+        Some(_) if zenith_data::is_local_class_for(game, class) => Local::Armour,
         _ => Local::None,
     }
 }
@@ -794,7 +868,8 @@ fn rows_of(mods: &[Mod], local: Local, stats: Option<&Stats>, filters: &[Filter]
     // The pseudo totals, above the mods they add up. A total has no tier; its slider goes through
     // the summed ranges of its lines.
     let no_stats = Stats::new();
-    let totals = pseudo_totals(mods, local, stats.unwrap_or(&no_stats));
+    let mut totals = pseudo_totals(mods, local, stats.unwrap_or(&no_stats));
+    totals.extend(unrevealed(mods, false));
     for (index, filter) in filters.iter().enumerate().filter(|(_, filter)| is_pseudo(&filter.id)) {
         let total = totals.iter().find(|total| total.id == filter.id);
         rows.push(Row {
@@ -825,6 +900,10 @@ fn rows_of(mods: &[Mod], local: Local, stats: Option<&Stats>, filters: &[Filter]
     let mut of_mods = filters.iter().enumerate().filter(|(_, filter)| !is_property(&filter.id) && !is_pseudo(&filter.id)).peekable();
     let mut given: Vec<(usize, &Filter)> = Vec::new();
     for m in mods {
+        // An unrevealed desecrated slot is told by its pseudo row above.
+        if is_unrevealed(m) {
+            continue;
+        }
         let matched = match_mod(m, local, stats.unwrap_or(&no_stats));
         let filter = matched.id.as_ref().and_then(|id| {
             if of_mods.peek().is_some_and(|(_, filter)| filter.id == *id) {
@@ -899,11 +978,12 @@ fn kind_label(m: &Mod) -> String {
         ModKind::Suffix => "Suffix",
         ModKind::Unique => "Unique",
         ModKind::Enchant => "Enchant",
+        ModKind::Rune => "Rune",
         ModKind::Other(wording) => wording,
     };
     // A wording kept whole says it already.
     let mark = |on: bool, word: &'static str| if on && !kind.contains(word) { word } else { "" };
-    format!("{}{}{kind}", mark(m.fractured, "Fractured "), mark(m.crafted, "Crafted "))
+    format!("{}{}{}{kind}", mark(m.fractured, "Fractured "), mark(m.desecrated, "Desecrated "), mark(m.crafted, "Crafted "))
 }
 
 /// Where the mod's values sit in the ranges they were rolled in: the mean over every number that
@@ -935,6 +1015,7 @@ pub fn problem_for(error: &TradeError) -> String {
         TradeError::Api { code, message } => format!("Trade site error {code}: {message}"),
         TradeError::Http(status) => format!("The trade site answered with status {status}"),
         TradeError::Network(reason) => format!("Could not reach the trade site: {reason}"),
+        TradeError::Format(_) => FORMAT_CHANGED.into(),
     }
 }
 
@@ -950,6 +1031,19 @@ pub fn pick_league(json: &str) -> Option<String> {
         .iter()
         .filter_map(|league| league.get("id")?.as_str())
         .find(|id| !NOT_THE_TRADE_LEAGUE.iter().any(|word| id.contains(word)))
+        .map(str::to_owned)
+}
+
+/// The current PoE 2 trade league in the answer of `/api/trade2/data/leagues`: the first
+/// `result[].id` that is not Standard, Hardcore, an `HC ` league or a Solo Self-Found one.
+pub fn pick_league_poe2(body: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    value
+        .get("result")?
+        .as_array()?
+        .iter()
+        .filter_map(|league| league.get("id")?.as_str())
+        .find(|id| !matches!(*id, "Standard" | "Hardcore") && !id.starts_with("HC ") && !id.contains("SSF"))
         .map(str::to_owned)
 }
 
@@ -1019,6 +1113,14 @@ pub fn currency_label(id: &str) -> &str {
     match id {
         "divine" => "div",
         other => other,
+    }
+}
+
+/// [`currency_label`] for a game: the second game's base orb is written `ex`.
+pub fn currency_label_in(game: Game, id: &str) -> &str {
+    match (game, id) {
+        (Game::Poe2, "exalted") => "ex",
+        _ => currency_label(id),
     }
 }
 
@@ -1359,7 +1461,7 @@ pub fn report(view: &View, now: i64) -> String {
         line(format!(
             "estimate: about {} {} (median of {}, {} ignored)",
             estimate_text(estimate.amount),
-            currency_label(&estimate.currency),
+            currency_label_in(check.game, &estimate.currency),
             estimate.from,
             estimate.ignored
         ));
@@ -1371,7 +1473,7 @@ pub fn report(view: &View, now: i64) -> String {
         line(format!(
             "  {:>8} {:<8} {:>8}  {}",
             price_text(listing.amount),
-            currency_label(&listing.currency),
+            currency_label_in(check.game, &listing.currency),
             listed_since(&listing.indexed, now),
             seller_name(&listing.seller)
         ));

@@ -7,6 +7,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use zenith_core::Game;
 
 /// Everything the application knows about the game.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,7 +98,15 @@ impl Pack {
     /// `%APPDATA%\Zenith Trade\pack.json`. Without that variable, the same
     /// under the temporary folder.
     pub fn default_path() -> PathBuf {
-        data_dir().join("pack.json")
+        Self::default_path_for(Game::Poe1)
+    }
+
+    /// The pack file of a game: `pack.json`, or `pack-poe2.json` for Path of Exile 2.
+    pub fn default_path_for(game: Game) -> PathBuf {
+        data_dir().join(match game {
+            Game::Poe1 => "pack.json",
+            Game::Poe2 => "pack-poe2.json",
+        })
     }
 }
 

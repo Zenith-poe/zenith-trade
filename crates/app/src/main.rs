@@ -6,6 +6,7 @@
 //!                               hides, Ctrl+Shift+Q quits
 //!   zenith --key F              use Ctrl+F instead of Ctrl+D, whatever the settings file says
 //!   zenith --no-game-hotkeys    no wiki key and no command key in this run: see below
+//!   zenith --poe2               with --update-data or --update-prices: the second game
 //!   zenith --update-data        download the game data (stats, bases, uniques) from the trade
 //!                               site, save it and say what changed: to run after a game patch
 //!   zenith --update-prices [league]
@@ -167,7 +168,13 @@ static CHECK: AtomicU64 = AtomicU64::new(0);
 static JOBS: OnceLock<Sender<worker::Job>> = OnceLock::new();
 /// Where the worker thread puts the data pack it has read: the first view of an item is made
 /// with it. Unset in a run that shows the fake item.
-static PACK: OnceLock<worker::PackSlot> = OnceLock::new();
+static PACK: OnceLock<[worker::PackSlot; 2]> = OnceLock::new();
+
+/// The pack the worker holds for `game`, if any.
+fn pack_of(game: zenith_core::Game) -> Option<std::sync::Arc<zenith_data::Pack>> {
+    PACK.get().and_then(|slots| worker::pack_in(&slots[game.index()]))
+}
+
 /// When the panel was shown; `None` while it is hidden. The bars of a view that is loading pulse
 /// from there.
 static SHOWN_AT: Mutex<Option<Instant>> = Mutex::new(None);
@@ -260,6 +267,10 @@ static LOG_FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
 /// Any failure is ignored: logging must never stop the program.
 fn log_to_file(line: &str) {
     use std::io::Write;
+    // Test builds never touch the real log: they would overwrite the live app's.
+    if cfg!(test) {
+        return;
+    }
     let file = LOG_FILE.get_or_init(|| {
         let dir = config::data_dir();
         std::fs::create_dir_all(&dir).ok()?;
@@ -1279,21 +1290,26 @@ fn key_thread(jobs: Receiver<(Instant, KeyJob)>) {
 
 /// The wiki key: copies the item under the cursor and opens its page in the default browser.
 fn wiki() {
-    let text = match copy::copy_hovered_item() {
-        Ok(text) => text,
+    let (game, text) = match copy::copy_hovered_item() {
+        Ok(copied) => copied,
         Err(error) => {
             log!("wiki: nothing copied: {error:?}");
             return;
         }
     };
-    let Ok(item) = zenith_core::parse_item(&text) else {
+    let Ok(item) = zenith_core::parse_item_for(&text, game) else {
         log!("wiki: what was copied is not an item");
         return;
     };
-    let pack = PACK.get().and_then(worker::pack_in);
+    let pack = pack_of(game);
     let name = keys::wiki_name(&item, pack.as_deref());
-    match keys::wiki_url(&name) {
-        Some(url) if keys::is_wiki_url(&url) => match shell_open(&url) {
+    // The page name is encoded and checked as for PoE 1; PoE 2 has its own wiki.
+    let url = keys::wiki_url(&name).filter(|url| keys::is_wiki_url(url)).map(|url| match game {
+        zenith_core::Game::Poe1 => url,
+        zenith_core::Game::Poe2 => url.replacen("www.poewiki.net", "www.poe2wiki.net", 1),
+    });
+    match url {
+        Some(url) => match shell_open(&url) {
             Ok(()) => log!("wiki: opened {url} for {name}"),
             Err(code) => log!("wiki: could not open {url}: code {code}"),
         },
@@ -1305,7 +1321,11 @@ fn wiki() {
 /// opens it in PoE Kit's Craft odds, in the default browser.
 fn craft_odds() {
     let text = match copy::copy_hovered_item_advanced() {
-        Ok(text) => text,
+        Ok((zenith_core::Game::Poe2, _)) => {
+            log!("craft odds: PoE 1 only");
+            return;
+        }
+        Ok((_, text)) => text,
         Err(error) => {
             log!("craft odds: nothing copied: {error:?}");
             return;
@@ -1335,8 +1355,8 @@ fn check(t0: Instant) {
         dev::fake_check(seq, t0);
         return;
     }
-    let text = match copy::copy_hovered_item() {
-        Ok(text) => text,
+    let (game, text) = match copy::copy_hovered_item() {
+        Ok(copied) => copied,
         Err(copy::CopyError::GameNotForeground) => {
             // No panel over another program.
             log!("hotkey ignored: the game is not the foreground window ({})", describe(foreground()));
@@ -1349,10 +1369,10 @@ fn check(t0: Instant) {
         }
     };
     // With the pack the worker has read, if any: no file is read here.
-    let pack = PACK.get().and_then(worker::pack_in);
+    let pack = pack_of(game);
     let pins = *CONFIG.lock().unwrap();
     // A currency, a card or a map of its own kind goes to the thread too: it holds the price list.
-    let view = state::awaiting_quote(state::read_pinned(&text, pack.as_deref(), &pins));
+    let view = state::awaiting_quote(state::read_pinned_for(&text, game, pack.as_deref(), &pins));
     // A unique to pick from searches nothing yet, but the thread gets its candidates' pictures.
     let search = view.loading() || view.check().is_some_and(check::Check::picking);
     log!("copied {} characters in {:.0} ms", text.chars().count(), t0.elapsed().as_secs_f64() * 1000.0);
@@ -1364,7 +1384,7 @@ fn check(t0: Instant) {
     show(t0, view);
     if search
         && let Some(jobs) = JOBS.get()
-        && jobs.send(worker::Job::Check { seq, text, pins }).is_err()
+        && jobs.send(worker::Job::Check { seq, game, text, pins }).is_err()
     {
         log!("the price-check thread is gone");
         refit(View::Message("The price check stopped working: restart Zenith Trade".into()));
@@ -1381,7 +1401,8 @@ fn check_maps(t0: Instant) {
         return;
     }
     match copy::copy_hovered_item() {
-        Ok(text) => match maps::read_map(&text) {
+        Ok((zenith_core::Game::Poe2, _)) => log!("maps: PoE 1 only"),
+        Ok((_, text)) => match maps::read_map(&text) {
             Some(view) => show(t0, view),
             None => show(t0, View::Message("This is not a map.".into())),
         },
@@ -1465,8 +1486,9 @@ fn act(action: Action, budget: Budget) {
         Effect::None => refit(view),
         Effect::Search => {
             let request = view.check().and_then(check::request);
+            let game = view.check().map_or(zenith_core::Game::Poe1, |check| check.game);
             refit(view);
-            search_again(request);
+            search_again(game, request);
         }
     }
     // The frame that saw the click painted the panel as it was.
@@ -1800,7 +1822,7 @@ fn keys_of(event: &egui::Event) -> Vec<field::Key> {
 
 /// "Search again": the request of the check as the player left it goes to the worker, for the
 /// check on screen.
-fn search_again(request: Option<serde_json::Value>) {
+fn search_again(game: zenith_core::Game, request: Option<serde_json::Value>) {
     let seq = CHECK.load(SeqCst);
     #[cfg(feature = "dev")]
     if dev::demo() {
@@ -1808,7 +1830,7 @@ fn search_again(request: Option<serde_json::Value>) {
         return;
     }
     let sent = match (request, JOBS.get()) {
-        (Some(request), Some(jobs)) => jobs.send(worker::Job::Search { seq, request }).is_ok(),
+        (Some(request), Some(jobs)) => jobs.send(worker::Job::Search { seq, game, request }).is_ok(),
         _ => false,
     };
     if !sent {
@@ -2196,6 +2218,15 @@ fn main() {
     }
 }
 
+/// Reads the pinned settings of `path` and makes them the ones in force: the league pins among
+/// them, which the price check of every path (the window and `--price`) reads.
+pub(crate) fn adopt_config(path: &std::path::Path) -> config::Config {
+    let config = config::Config::load(path);
+    log!("settings: {config:?}, kept in {}", path.display());
+    *CONFIG.lock().unwrap() = config;
+    config
+}
+
 fn run() -> eframe::Result {
     // Velopack's own hooks (install, update, uninstall) run here and exit; it must come first.
     velopack::VelopackApp::build().run();
@@ -2203,12 +2234,13 @@ fn run() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The data update: no window, no hotkey, no input. Its summary is for a person to read, so
     // nothing else is written around it.
+    let cli_game = if args.iter().any(|a| a == "--poe2") { zenith_core::Game::Poe2 } else { zenith_core::Game::Poe1 };
     if args.iter().any(|a| a == "--update-data") {
-        std::process::exit(worker::update_data());
+        std::process::exit(worker::update_data(cli_game));
     }
     if let Some(at) = args.iter().position(|a| a == "--update-prices") {
         let league = args.get(at + 1).filter(|word| !word.starts_with("--")).cloned();
-        std::process::exit(worker::update_prices(league));
+        std::process::exit(worker::update_prices(cli_game, league));
     }
     log!("start: {}", memory());
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
@@ -2226,9 +2258,7 @@ fn run() -> eframe::Result {
     #[cfg(not(feature = "dev"))]
     let config_file = Some(config::path());
     if let Some(path) = config_file {
-        let config = config::Config::load(&path);
-        log!("settings: {config:?}, kept in {}", path.display());
-        *CONFIG.lock().unwrap() = config;
+        let config = adopt_config(&path);
         look::set(config.theme, config.marker);
         match config::Saver::spawn(path.clone()) {
             Ok(saver) => drop(SAVER.set(saver)),
@@ -2433,4 +2463,13 @@ fn run() -> eframe::Result {
             Ok(Box::new(App { phase: Phase::Boot, updates }))
         }),
     )
+}
+
+#[cfg(test)]
+mod log_tests {
+    #[test]
+    fn test_builds_never_open_the_real_log() {
+        super::log_to_file("test line");
+        assert!(super::LOG_FILE.get().is_none());
+    }
 }

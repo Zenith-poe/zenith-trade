@@ -4,7 +4,7 @@
 use crate::item::{Item, Rarity};
 
 /// The properties a map shows, in the words the game copies them with.
-const PROPERTIES: [&str; 11] = [
+const PROPERTIES: [&str; 16] = [
     "Map Tier",
     "Item Quantity",
     "Item Rarity",
@@ -16,10 +16,15 @@ const PROPERTIES: [&str; 11] = [
     "Area Level",
     "Monster Level",
     "Item Level",
+    "Pack Size",
+    "Revives Available",
+    "Rare Monsters",
+    "Magic Monsters",
+    "Waystone Drop Chance",
 ];
 
 /// Classes the game gives to maps and to what opens one.
-const CLASSES: [&str; 5] = ["Maps", "Misc Map Items", "Map Fragments", "Expedition Logbooks", "Memories"];
+const CLASSES: [&str; 6] = ["Waystones", "Maps", "Misc Map Items", "Map Fragments", "Expedition Logbooks", "Memories"];
 
 /// What a map says of itself.
 #[derive(Debug, Clone, PartialEq, Eq)]

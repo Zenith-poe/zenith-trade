@@ -407,7 +407,7 @@ fn sections(pen: &Pen<'_>, item: &ListedItem, inner: f32, advanced: bool) -> Vec
 
 /// The card's height, shadow included, without drawing it.
 pub(super) fn height(pen: &Pen<'_>, item: &ListedItem, advanced: bool) -> f32 {
-    let quiet = Pen { ctx: pen.ctx, p: None, o: pen.o, hair: pen.hair, ppp: pen.ppp };
+    let quiet = Pen { ctx: pen.ctx, p: None, o: pen.o, hair: pen.hair, ppp: pen.ppp, game: pen.game };
     lay(&quiet, item, 0.0, 0.0, advanced) + SHADOW
 }
 

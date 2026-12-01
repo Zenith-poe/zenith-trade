@@ -30,6 +30,8 @@ pub enum ModKind {
     Suffix,
     Unique,
     Enchant,
+    /// A rune or soul core socketed in the item (PoE 2): a line marked `(rune)`.
+    Rune,
     /// Anything else: the words before `Modifier` of a brace line this version does not
     /// know, as written; without brace lines, the mark of the line (`mutated`), or
     /// `explicit` for a line with no mark, with `(crafted)` or with `(fractured)`.
@@ -57,6 +59,8 @@ pub struct Mod {
     pub tags: Vec<String>,
     pub crafted: bool,
     pub fractured: bool,
+    /// A modifier the Well of Souls gave the item (`Desecrated Prefix Modifier`).
+    pub desecrated: bool,
     /// An implicit that corrupting the item gave it: it decides the price, so it is never a
     /// fixed line of a unique.
     pub corruption: bool,
@@ -186,13 +190,15 @@ fn parse_brace_line(line: &str) -> Option<Mod> {
     };
 
     let mut known = wording;
-    let crafted = strip_words(&mut known, "Master Crafted ");
+    let crafted = strip_words(&mut known, "Master Crafted ") || strip_words(&mut known, "Crafted ");
     let fractured = strip_words(&mut known, "Fractured ");
+    let desecrated = strip_words(&mut known, "Desecrated ");
     let kind = match known {
         "Prefix" => ModKind::Prefix,
         "Suffix" => ModKind::Suffix,
         "Unique" => ModKind::Unique,
-        "Enchant" => ModKind::Enchant,
+        // PoE 2 writes the enchant group `Enhancement`.
+        "Enchant" | "Enhancement" => ModKind::Enchant,
         // An implicit that corrupting the item gave it.
         "Implicit" | "Corruption Implicit" => ModKind::Implicit,
         _ => ModKind::Other(wording.to_string()),
@@ -225,6 +231,7 @@ fn parse_brace_line(line: &str) -> Option<Mod> {
         tags,
         crafted,
         fractured,
+        desecrated,
         corruption: known.starts_with("Corruption") && known.ends_with("Implicit"),
         lines: Vec::new(),
     })
@@ -272,9 +279,23 @@ fn marked_mods(section: &[String], marked_only: bool, mods: &mut Vec<Mod>) {
         if marked_only && mark.is_none() {
             continue;
         }
+        if mark == Some("rune")
+            && let Some(last) = mods.last_mut()
+            && last.kind == ModKind::Rune
+            && last.lines.len() == 1
+            && ends_unfinished(&last.lines[0].template)
+        {
+            // A rune mod the game wrapped over two lines, each with its own mark.
+            let first = last.lines[0].text.trim_end_matches(" (rune)");
+            if let Some((joined, _)) = parse_line(&format!("{first} {}", line.text)) {
+                last.lines[0] = joined;
+                continue;
+            }
+        }
         let kind = match mark {
             Some("implicit") => ModKind::Implicit,
             Some("enchant") => ModKind::Enchant,
+            Some("rune") => ModKind::Rune,
             Some("crafted" | "fractured") | None => ModKind::Other("explicit".to_string()),
             Some(other) => ModKind::Other(other.to_string()),
         };
@@ -285,10 +306,19 @@ fn marked_mods(section: &[String], marked_only: bool, mods: &mut Vec<Mod>) {
             tags: Vec::new(),
             crafted: mark == Some("crafted"),
             fractured: mark == Some("fractured"),
+            desecrated: false,
             corruption: false,
             lines: vec![line],
         });
     }
+}
+
+/// Whether a mod line stops on a connecting word, so the next line goes on with it.
+fn ends_unfinished(template: &str) -> bool {
+    template
+        .rsplit(' ')
+        .next()
+        .is_some_and(|word| matches!(word, "of" | "to" | "for" | "per" | "than" | "every" | "a" | "the"))
 }
 
 /// Whether every line is `<name>: <value>`, as in `Monster Level: 83`.

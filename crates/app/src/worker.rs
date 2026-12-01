@@ -16,10 +16,11 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
+use zenith_core::Game;
 use zenith_data::{Pack, PackError};
 use zenith_prices::{FileError, PriceList};
 use zenith_trade::client::{BASE_URL, Budget, CONTACT, FETCH_MAX_IDS};
-use zenith_trade::{Bulk, Client, Listing};
+use zenith_trade::{Bulk, Client, Listing, TradeError};
 
 use crate::check::{self, Outcome, Way};
 use crate::config::Config;
@@ -42,11 +43,11 @@ const PACK_VARIABLE: &str = "ZENITH_PACK";
 pub enum Job {
     /// Price the item of this copied text, starting from these pinned settings. `seq` is the
     /// number of the check it belongs to.
-    Check { seq: u64, text: String, pins: Config },
+    Check { seq: u64, game: Game, text: String, pins: Config },
     /// Search again for check number `seq`: send this request, as `check::request` made it.
-    Search { seq: u64, request: serde_json::Value },
-    /// The league was changed in Settings: `None` goes back to the current trade league.
-    League(Option<String>),
+    Search { seq: u64, game: Game, request: serde_json::Value },
+    /// The league of this game was changed in Settings: `None` goes back to the current trade league.
+    League(Game, Option<String>),
 }
 
 /// A step of check number `seq`, for the view on screen to take.
@@ -140,9 +141,25 @@ pub fn league_override() -> Option<String> {
         .or_else(|| crate::CONFIG.lock().ok().and_then(|config| config.league).map(|league| league.as_str().to_owned()))
 }
 
-/// Where the data pack is kept: the file `ZENITH_PACK` names, or the one in the data folder.
+/// The league override of PoE 2: the one of the Settings window, if any.
+pub fn league_override_poe2() -> Option<String> {
+    crate::CONFIG.lock().ok().and_then(|config| config.league_poe2).map(|league| league.as_str().to_owned())
+}
+
+/// Where the last league of `game` the site named is remembered.
+fn league_file_for(game: Game) -> PathBuf {
+    pack_path_for(game).with_file_name(if game == Game::Poe1 { "last-league.txt" } else { "last-league-poe2.txt" })
+}
+
+/// Where the data pack of PoE 1 is kept: the file `ZENITH_PACK` names, or the one in the data folder.
 pub fn pack_path() -> PathBuf {
-    std::env::var_os(PACK_VARIABLE).filter(|path| !path.is_empty()).map_or_else(Pack::default_path, PathBuf::from)
+    pack_path_for(Game::Poe1)
+}
+
+/// Where the data pack of `game` is kept. `ZENITH_PACK` only names the PoE 1 one.
+pub fn pack_path_for(game: Game) -> PathBuf {
+    let named = if game == Game::Poe1 { std::env::var_os(PACK_VARIABLE).filter(|path| !path.is_empty()) } else { None };
+    named.map_or_else(|| Pack::default_path_for(game), PathBuf::from)
 }
 
 /// The same identity as the trade client's requests.
@@ -159,7 +176,7 @@ fn loot_icons(dir: &Path, league: &str, names: &[String]) -> std::collections::H
             if names.iter().all(|name| found.contains_key(name)) {
                 return found;
             }
-            for (name, icon) in icons::unique_icons(dir, pass, kind, &user_agent()) {
+            for (name, icon) in icons::unique_icons(dir, Game::Poe1, pass, kind, &user_agent()) {
                 found.entry(name).or_insert(icon);
             }
         }
@@ -173,6 +190,11 @@ fn user_agent() -> String {
 
 /// Asks the site for its leagues and returns the current trade league.
 fn fetch_league(base_url: &str) -> Result<String, String> {
+    fetch_league_for(Game::Poe1, base_url)
+}
+
+/// [`fetch_league`] for one game.
+fn fetch_league_for(game: Game, base_url: &str) -> Result<String, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .user_agent(user_agent())
         .http_status_as_error(false)
@@ -180,21 +202,29 @@ fn fetch_league(base_url: &str) -> Result<String, String> {
         .timeout_global(Some(LEAGUES_TIMEOUT))
         .build()
         .into();
-    let url = format!("{}/api/leagues?type=main&realm=pc", base_url.trim_end_matches('/'));
+    let path = match game {
+        Game::Poe1 => "api/leagues?type=main&realm=pc",
+        Game::Poe2 => "api/trade2/data/leagues",
+    };
+    let url = format!("{}/{path}", base_url.trim_end_matches('/'));
     let mut response = agent.get(&url).call().map_err(|error| error.to_string())?;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
         return Err(format!("status {status}"));
     }
     let body = response.body_mut().read_to_string().map_err(|error| error.to_string())?;
-    state::pick_league(&body).ok_or_else(|| "no current league in the answer".to_owned())
+    let picked = match game {
+        Game::Poe1 => state::pick_league(&body),
+        Game::Poe2 => state::pick_league_poe2(&body),
+    };
+    picked.ok_or_else(|| "no current league in the answer".to_owned())
 }
 
 /// Gets the three lists of the site, builds a pack stamped with the time `now` and saves it at
 /// `path`: three requests, two seconds apart. On any failure the file is left as it was.
-fn build_pack(base_url: &str, path: &Path, now: i64) -> Result<Pack, String> {
-    let (stats, items, filters) = zenith_data::fetch(base_url, &user_agent()).map_err(|error| error.to_string())?;
-    let pack = zenith_data::build(&stats, &items, &filters, &state::utc_text(now)).map_err(|error| error.to_string())?;
+fn build_pack(game: Game, base_url: &str, path: &Path, now: i64) -> Result<Pack, String> {
+    let (stats, items, filters) = zenith_data::fetch_for(base_url, &user_agent(), game).map_err(|error| error.to_string())?;
+    let pack = zenith_data::build_for(game, &stats, &items, &filters, &state::utc_text(now)).map_err(|error| error.to_string())?;
     pack.save(path).map_err(|error| error.to_string())?;
     Ok(pack)
 }
@@ -223,21 +253,58 @@ struct Prices {
 
 /// Fetches the list of `league` from `source`, parses it and saves it in `path`. A list that
 /// cannot be saved is still returned: it is good for this run.
-fn fetch_prices(source: &str, league: &str, path: &Path) -> Result<PriceList, String> {
-    let body = zenith_prices::fetch(source, league, &user_agent()).map_err(|error| error.to_string())?;
-    let list = zenith_prices::parse(&body, league, &state::utc_text(state::now_unix())).map_err(|error| error.to_string())?;
+fn fetch_prices(game: Game, source: &str, league: &str, path: &Path) -> Result<PriceList, String> {
+    let fetched = state::utc_text(state::now_unix());
+    let list = match game {
+        Game::Poe1 => {
+            let body = zenith_prices::fetch(source, league, &user_agent()).map_err(|error| error.to_string())?;
+            zenith_prices::parse(&body, league, &fetched).map_err(|error| error.to_string())?
+        }
+        Game::Poe2 => {
+            let parts = zenith_prices::poe2::fetch(league, &user_agent()).map_err(|error| error.to_string())?;
+            zenith_prices::poe2::parse(&parts, league, &fetched).map_err(|error| error.to_string())?
+        }
+    };
     if let Err(error) = list.save(path) {
         log!("prices: could not save {}: {error}", path.display());
     }
     Ok(list)
 }
 
+/// Whether the first check of a session refreshes the price list before anything else. Only the
+/// first game's list is one request; the second's is a few dozen seconds of requests, and is
+/// asked for by `run` once the search is done.
+fn warm_refreshes_prices(game: Game) -> bool {
+    game == Game::Poe1
+}
+
+/// How long after a failed fetch no other is made: the second game's list costs many requests.
+fn price_backoff_s(game: Game) -> u64 {
+    match game {
+        Game::Poe1 => quote::BACKOFF_S,
+        Game::Poe2 => 6 * quote::BACKOFF_S,
+    }
+}
+
+/// The command line that rebuilds the data pack of `game`.
+fn update_command(game: Game) -> &'static str {
+    match game {
+        Game::Poe1 => "zenith --update-data",
+        Game::Poe2 => "zenith --poe2 --update-data",
+    }
+}
+
 /// Holds what lasts from one check to the next: the client, whose limits must be remembered, the
 /// league and the data pack.
 pub struct Checker {
+    game: Game,
+    /// Whether the league and the price list were asked for already (the network part of the start).
+    warmed: bool,
     client: Client,
     base_url: String,
     league: Option<String>,
+    /// Where the last league the site named is remembered, for when the list cannot be loaded.
+    league_file: Option<PathBuf>,
     pack: PackSlot,
     /// Where the pack is kept. Without a file no pack is ever read or built.
     pack_file: Option<PathBuf>,
@@ -252,10 +319,18 @@ pub struct Checker {
 impl Checker {
     /// `league`, when given, is used as it is and the league list is never asked for.
     pub fn new(base_url: &str, league: Option<String>) -> Self {
+        Self::for_game(Game::Poe1, base_url, league)
+    }
+
+    /// The checker of `game`: its trade API, its pack and its price list.
+    pub fn for_game(game: Game, base_url: &str, league: Option<String>) -> Self {
         Self {
-            client: Client::new(base_url),
+            game,
+            warmed: false,
+            client: Client::for_game(base_url, game),
             base_url: base_url.to_owned(),
             league,
+            league_file: None,
             pack: PackSlot::default(),
             pack_file: None,
             pack_written: None,
@@ -263,6 +338,12 @@ impl Checker {
             prices: Prices::default(),
             quote: None,
         }
+    }
+
+    /// The last league the site named is kept in this file and used when the list cannot be loaded.
+    pub fn with_league_file(mut self, path: PathBuf) -> Self {
+        self.league_file = Some(path);
+        self
     }
 
     /// Prices stackables and uniques from the cached price list, fetched from `source` when it is
@@ -280,7 +361,7 @@ impl Checker {
     }
 
     fn price_path(&self, league: &str) -> PathBuf {
-        self.prices.file.clone().unwrap_or_else(|| PriceList::path_for(league))
+        self.prices.file.clone().unwrap_or_else(|| PriceList::path_for_game(self.game, league))
     }
 
     /// Reads the list of the league from its file, unless it is as it was the last time. Another
@@ -311,6 +392,14 @@ impl Checker {
         }
     }
 
+    /// Whether the list is missing or old, and no attempt failed lately. An empty list counts
+    /// as a list: a league nobody prices yet is not asked for again within 30 minutes.
+    fn prices_due(&self) -> bool {
+        let fresh = self.prices.list.as_ref().is_some_and(|list| list.age_s(SystemTime::now()) < quote::FRESH_S);
+        let waiting = self.prices.failed.is_some_and(|at| at.elapsed().as_secs() < price_backoff_s(self.game));
+        !(fresh || waiting)
+    }
+
     /// Fetches the list when there is none or it is older than 30 minutes, and not within five
     /// minutes of a failed attempt; `force` skips both. One request at a time, since the worker
     /// is one thread. Says whether there is a newer list.
@@ -323,15 +412,11 @@ impl Checker {
         let Some(league) = self.league.clone() else {
             return false;
         };
-        if !force {
-            let fresh = self.prices.list.as_ref().is_some_and(|list| list.age_s(SystemTime::now()) < quote::FRESH_S);
-            let waiting = self.prices.failed.is_some_and(|at| at.elapsed().as_secs() < quote::BACKOFF_S);
-            if fresh || waiting {
-                return false;
-            }
+        if !force && !self.prices_due() {
+            return false;
         }
         let path = self.price_path(&league);
-        match fetch_prices(&source, &league, &path) {
+        match fetch_prices(self.game, &source, &league, &path) {
             Ok(list) => {
                 log!("prices: {} prices for {league}", list.len());
                 self.prices.written = written(&path);
@@ -396,8 +481,14 @@ impl Checker {
 
     /// The view of a copied text with the price list's say in it.
     fn read_view(&self, text: &str, pins: &Config, way: Option<Way>) -> View {
-        let view = state::priced_as(state::read_pinned(text, self.pack().as_deref(), pins), way);
+        let view = state::priced_as(state::read_pinned_for(text, self.game, self.pack().as_deref(), pins), way);
         state::quoted(view, self.prices.list.as_ref(), self.league.as_deref())
+    }
+
+    /// Shares one slot between checkers: the last search of either game writes it.
+    pub fn with_budget(mut self, slot: BudgetSlot) -> Self {
+        self.budget = slot;
+        self
     }
 
     /// Where this checker says how many searches are left: renewed after every search.
@@ -435,10 +526,39 @@ impl Checker {
 
     /// Switches to another league (`None`: the current trade league) and loads its prices.
     pub fn set_league(&mut self, league: Option<String>) {
+        self.warmed = true;
         self.league = league;
         self.load_league();
         self.load_prices();
         self.refresh_prices(false);
+    }
+
+    /// What the worker does at start. The pack and price files already on disk are read. PoE 1
+    /// also asks for its league and prices now; PoE 2 waits for its first check (`warm`), so that
+    /// a player who never plays it costs no request.
+    fn start(&mut self) {
+        self.load_pack();
+        if self.pack().is_none() {
+            log!("game data: none yet for {}; the first piece of gear checked builds it, or run {}", self.game.tag(), update_command(self.game));
+        }
+        self.load_prices();
+        if self.game == Game::Poe1 {
+            self.warm();
+        }
+    }
+
+    /// The league and the prices, asked for the first time this is called.
+    fn warm(&mut self) {
+        if std::mem::replace(&mut self.warmed, true) {
+            return;
+        }
+        self.load_league();
+        self.load_prices();
+        // PoE 2's list is 22 requests a second apart: `run` asks for it at its own two points
+        // (stackables before the search, gear after it), never before the first search.
+        if warm_refreshes_prices(self.game) {
+            self.refresh_prices(false);
+        }
     }
 
     /// One request for the league list, unless the league is known already.
@@ -446,12 +566,23 @@ impl Checker {
         if self.league.is_some() {
             return;
         }
-        match fetch_league(&self.base_url) {
+        match fetch_league_for(self.game, &self.base_url) {
             Ok(league) => {
                 log!("league: {league}");
+                if let Some(path) = &self.league_file {
+                    let _ = std::fs::write(path, &league);
+                }
                 self.league = Some(league);
             }
-            Err(reason) => log!("could not load the league list: {reason}"),
+            Err(reason) => {
+                log!("could not load the league list: {reason}");
+                let last = self.league_file.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
+                let last = last.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
+                if let Some(last) = last {
+                    log!("league: using the last known, {last}");
+                    self.league = Some(last);
+                }
+            }
         }
     }
 
@@ -482,7 +613,7 @@ impl Checker {
         let Some(path) = self.pack_file.clone() else {
             return false;
         };
-        match build_pack(&self.base_url, &path, state::now_unix()) {
+        match build_pack(self.game, &self.base_url, &path, state::now_unix()) {
             Ok(pack) => {
                 log!("game data: built {}, saved in {}", pack.built, path.display());
                 self.pack_written = written(&path);
@@ -535,13 +666,13 @@ impl Checker {
         if let View::Item(check) = &mut view
             && check.picking()
         {
-            let Some(kind) = icons::unique_type(&check.item.class).filter(|_| alive()) else { return };
+            let Some(kind) = icons::unique_type_for(check.item.game, &check.item.class).filter(|_| alive()) else { return };
             let dir = self.price_path(self.league.as_deref().unwrap_or("Standard")).parent().map(Path::to_path_buf).unwrap_or_default();
             let league = self.league.as_deref().unwrap_or("Standard");
-            let mut found = icons::unique_icons(&dir, league, kind, &user_agent());
+            let mut found = icons::unique_icons(&dir, check.item.game, league, kind, &user_agent());
             // A league lists only the uniques sold in it: Standard has nearly all of them.
             if league != "Standard" && check.candidates.iter().any(|name| !found.contains_key(name)) && alive() {
-                for (name, icon) in icons::unique_icons(&dir, "Standard", kind, &user_agent()) {
+                for (name, icon) in icons::unique_icons(&dir, check.item.game, "Standard", kind, &user_agent()) {
                     found.entry(name).or_insert(icon);
                 }
             }
@@ -572,6 +703,14 @@ impl Checker {
                     check.set_loot_icons(&found);
                     emit(Step::Read(view.clone()));
                 }
+            }
+            // An Eldritch invitation is not on the exchange: its cheapest listings come last, from
+            // an ordinary search by its type.
+            if let Some(request) = view.check().filter(|check| check::is_trade_listed(&check.item)).and_then(check::request)
+                && alive()
+            {
+                self.quote = view.check().and_then(|check| check.result.quote.clone());
+                self.search(&request, alive, &mut |outcome| emit(Step::Found(outcome)));
             }
             return;
         }
@@ -631,9 +770,19 @@ impl Checker {
         if !alive() {
             return;
         }
-        let found = self.client.search(&league, request);
+        let mut found = self.client.search(&league, request);
         // Sent or refused, the limits have moved.
         self.forecast();
+        // The site may no longer know one stat (a patch removes some): ask again without it, once.
+        if let Err(TradeError::Api { message, .. }) = &found {
+            let retry = zenith_trade::unknown_stat(message).and_then(|id| zenith_trade::without_stat(request, &id));
+            if let Some(retry) = retry {
+                log!("search: {message}; asking again without that filter");
+                draft.note = Some("1 filter skipped: not known to the trade site".into());
+                found = self.client.search(&league, &retry);
+                self.forecast();
+            }
+        }
         let found = match found {
             Ok(found) => found,
             Err(error) => {
@@ -683,6 +832,7 @@ struct Draft {
     total: Option<u32>,
     query_id: Option<String>,
     quote: Option<Quote>,
+    note: Option<String>,
 }
 
 impl Draft {
@@ -694,7 +844,7 @@ impl Draft {
             loading,
             estimate: state::estimate_of(&self.listings),
             problem: None,
-            note: None,
+            note: self.note.clone(),
             bulk: Vec::new(),
             query_id: self.query_id.clone(),
             quote: self.quote.clone(),
@@ -712,7 +862,8 @@ impl Draft {
 pub struct Worker {
     pub jobs: Sender<Job>,
     pub updates: Receiver<Update>,
-    pub pack: PackSlot,
+    /// The pack slot of each game, by `Game::index`.
+    pub pack: [PackSlot; 2],
     pub budget: BudgetSlot,
 }
 
@@ -723,22 +874,23 @@ pub struct Worker {
 pub fn spawn(ctx: egui::Context, current: &'static AtomicU64) -> std::io::Result<Worker> {
     let (job_sender, jobs) = channel::<Job>();
     let (updates, update_receiver) = channel::<Update>();
-    let mut checker = Checker::new(BASE_URL, league_override()).with_pack_file(pack_path()).with_prices(zenith_prices::SOURCE);
-    let (pack, budget) = (checker.pack_slot(), checker.budget_slot());
+    // Both games search the same host with the same account limits: one gauge for both.
+    let budget: BudgetSlot = Arc::new(Mutex::new(Forecast::fresh(Instant::now())));
+    let mut checkers = Game::ALL.map(|game| {
+        let league = if game == Game::Poe1 { league_override() } else { league_override_poe2() };
+        Checker::for_game(game, BASE_URL, league).with_pack_file(pack_path_for(game)).with_league_file(league_file_for(game)).with_prices(zenith_prices::SOURCE).with_budget(budget.clone())
+    });
+    let pack = checkers.each_ref().map(Checker::pack_slot);
     std::thread::Builder::new().name("price-check".into()).spawn(move || {
-        checker.load_pack();
-        if checker.pack().is_none() {
-            log!("game data: none yet; the first piece of gear checked builds it, or run zenith --update-data");
+        for checker in &mut checkers {
+            checker.start();
         }
-        checker.load_league();
-        checker.load_prices();
-        checker.refresh_prices(false);
         log!("data and prices loaded: {}", crate::memory());
         for job in jobs {
             let seq = match &job {
                 Job::Check { seq, .. } | Job::Search { seq, .. } => *seq,
-                Job::League(league) => {
-                    checker.set_league(league.clone());
+                Job::League(game, league) => {
+                    checkers[game.index()].set_league(league.clone());
                     continue;
                 }
             };
@@ -751,13 +903,18 @@ pub fn spawn(ctx: egui::Context, current: &'static AtomicU64) -> std::io::Result
                     ctx.request_repaint();
                 }
             };
+            let checker = &mut checkers[match &job {
+                Job::Check { game, .. } | Job::Search { game, .. } => game.index(),
+                Job::League(game, _) => game.index(),
+            }];
+            checker.warm();
             match job {
                 Job::Check { text, pins, .. } => checker.run(&text, &pins, None, &alive, &mut send),
                 Job::Search { request, .. } => match check::bulk_name(&request) {
                     Some(name) => send(Step::Found(checker.bulk_outcome(name))),
                     None => checker.search(&request, &alive, &mut |outcome| send(Step::Found(outcome))),
                 },
-                Job::League(_) => {}
+                Job::League(..) => {}
             }
         }
     })?;
@@ -767,8 +924,9 @@ pub fn spawn(ctx: egui::Context, current: &'static AtomicU64) -> std::io::Result
 /// `--update-prices [league]`: fetches the price list of the league (the current trade league
 /// when none is named), saves it, and says what it holds. Returns the exit code: 0 when the
 /// list was saved, 1 otherwise.
-pub fn update_prices(league: Option<String>) -> i32 {
-    let league = league.or_else(league_override).or_else(|| match fetch_league(BASE_URL) {
+pub fn update_prices(game: Game, league: Option<String>) -> i32 {
+    let known = if game == Game::Poe1 { league_override() } else { league_override_poe2() };
+    let league = league.or(known).or_else(|| match fetch_league_for(game, BASE_URL) {
         Ok(league) => Some(league),
         Err(reason) => {
             println!("could not load the league list: {reason}");
@@ -779,14 +937,14 @@ pub fn update_prices(league: Option<String>) -> i32 {
         return 1;
     };
     println!("Downloading the prices of {league} from {}...", quote::SOURCE_NAME);
-    let (report, code) = prices_report(zenith_prices::SOURCE, &league, &PriceList::path_for(&league));
+    let (report, code) = prices_report(game, zenith_prices::SOURCE, &league, &PriceList::path_for_game(game, &league));
     print!("{report}");
     code
 }
 
 /// What `update_prices` prints after its first line, with the exit code.
-fn prices_report(source: &str, league: &str, path: &Path) -> (String, i32) {
-    match fetch_prices(source, league, path) {
+fn prices_report(game: Game, source: &str, league: &str, path: &Path) -> (String, i32) {
+    match fetch_prices(game, source, league, path) {
         Ok(list) => {
             let rate = list.divine.map_or_else(|| "no divine rate".to_owned(), |rate| format!("1 div = {} chaos", state::estimate_text(rate)));
             (format!("{} prices for {league}, {rate}.\nSaved in {}.\n", list.len(), path.display()), 0)
@@ -797,15 +955,15 @@ fn prices_report(source: &str, league: &str, path: &Path) -> (String, i32) {
 
 /// `--update-data`: builds the data pack from the site's lists, saves it, and says on the console
 /// what it holds and what changed. Returns the exit code: 0 when the pack was saved, 1 otherwise.
-pub fn update_data() -> i32 {
+pub fn update_data(game: Game) -> i32 {
     println!("Downloading the game data from the trade site: three lists, a few seconds...");
-    let (report, code) = update_report(BASE_URL, &pack_path(), state::now_unix());
+    let (report, code) = update_report(game, BASE_URL, &pack_path_for(game), state::now_unix());
     print!("{report}");
     code
 }
 
 /// What `update_data` prints after its first line, with the exit code.
-fn update_report(base_url: &str, path: &Path, now: i64) -> (String, i32) {
+fn update_report(game: Game, base_url: &str, path: &Path, now: i64) -> (String, i32) {
     let mut report = String::new();
     let old = match Pack::load(path) {
         Ok(pack) => Some(pack),
@@ -815,7 +973,7 @@ fn update_report(base_url: &str, path: &Path, now: i64) -> (String, i32) {
             None
         }
     };
-    match build_pack(base_url, path, now) {
+    match build_pack(game, base_url, path, now) {
         Ok(new) => {
             report.push_str(&state::update_summary(old.as_ref(), &new, &path.display().to_string()));
             (report, 0)
@@ -834,7 +992,7 @@ fn update_report(base_url: &str, path: &Path, now: i64) -> (String, i32) {
 /// any request. `way` is what `--way` asks a piece of gear to be priced as; without it, the way
 /// the item opens on. Returns the exit code: 0 when the item was priced (or read), 1 when
 /// something stood in the way, 2 when the file could not be read.
-pub fn price_file(path: &str, search: bool, way: Option<Way>) -> i32 {
+pub fn price_file(path: &str, search: bool, way: Option<Way>, game: Game) -> i32 {
     let text = match std::fs::read(path).map(|bytes| decode(&bytes)) {
         Ok(Some(text)) => text,
         Ok(None) => {
@@ -846,7 +1004,9 @@ pub fn price_file(path: &str, search: bool, way: Option<Way>) -> i32 {
             return 2;
         }
     };
-    let mut checker = Checker::new(BASE_URL, league_override()).with_pack_file(pack_path());
+    // The pinned leagues are read by the window's start; this run has no window, so read them here.
+    crate::adopt_config(&crate::config::path());
+    let mut checker = Checker::for_game(game, BASE_URL, if game == Game::Poe1 { league_override() } else { league_override_poe2() }).with_pack_file(pack_path_for(game));
     if search {
         // A stackable is priced from the list, fetched when there is none: it needs the league.
         checker = checker.with_prices(zenith_prices::SOURCE);
@@ -915,7 +1075,7 @@ fn price_text(checker: &mut Checker, text: &str, now: i64, way: Option<Way>) -> 
 /// a pack that is missing is not built.
 fn read_text(checker: &mut Checker, text: &str, now: i64, way: Option<Way>) -> (String, i32) {
     checker.load_pack();
-    let view = state::priced_as(state::read(text, checker.pack().as_deref()), way);
+    let view = state::priced_as(state::read_for(text, checker.game, checker.pack().as_deref()), way);
     let view = match view.check().map(|check| &check.plan) {
         Some(Plan::NeedsData) => state::without_data(view),
         _ => view,

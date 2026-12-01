@@ -50,6 +50,15 @@ impl std::error::Error for FetchError {}
 /// `source` is [`SOURCE`] in the application and a local server in tests;
 /// `user_agent` is sent as it is.
 pub fn fetch(source: &str, league: &str, user_agent: &str) -> Result<String, FetchError> {
+    get(source, &[("league", league), ("language", "en")], user_agent)
+}
+
+/// One GET of `source` with `query`, answered as [`fetch`] answers.
+pub(crate) fn get(
+    source: &str,
+    query: &[(&str, &str)],
+    user_agent: &str,
+) -> Result<String, FetchError> {
     let agent: Agent = Agent::config_builder()
         .user_agent(user_agent)
         // Statuses are read here, not turned into errors by the library.
@@ -59,10 +68,11 @@ pub fn fetch(source: &str, league: &str, user_agent: &str) -> Result<String, Fet
         .timeout_global(Some(TIMEOUT))
         .build()
         .into();
-    let mut response = agent
-        .get(source)
-        .query("league", league)
-        .query("language", "en")
+    let mut request = agent.get(source);
+    for (name, value) in query {
+        request = request.query(name, value);
+    }
+    let mut response = request
         .call()
         .map_err(|error| FetchError::Network(error.to_string()))?;
 

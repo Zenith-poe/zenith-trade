@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use zenith_core::Game;
 
 /// The kind and the name of the line that gives the divine rate.
 const CURRENCY: &str = "Currency";
@@ -18,6 +19,26 @@ const DIVINE: &str = "Divine Orb";
 /// The form of the saved file. A file of another form is refused, and so
 /// fetched again.
 const FORMAT: u32 = 1;
+
+/// The currency the amounts of a list are in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Base {
+    /// Chaos orbs: the lists of the first game.
+    #[default]
+    Chaos,
+    /// Exalted orbs: the lists of the second game.
+    Exalted,
+}
+
+impl Base {
+    /// The short mark shown after an amount.
+    pub fn short(self) -> &'static str {
+        match self {
+            Self::Chaos => "c",
+            Self::Exalted => "ex",
+        }
+    }
+}
 
 /// One price of the overview.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,7 +50,8 @@ pub struct Price {
     pub kind: Arc<str>,
     /// What tells apart the prices of one name, such as `Simple Robe, 6L`.
     pub variant: Option<String>,
-    /// The price of one, in chaos orbs.
+    /// The price of one, in the list's base currency (the field keeps its
+    /// first name: chaos orbs for the first game, exalted for the second).
     pub chaos: f64,
     /// The price over the last seven days, as percentage change in chaos
     /// orbs from the first day that has data; `None` on a day with no data.
@@ -44,8 +66,10 @@ pub struct PriceList {
     /// When the overview was downloaded (ISO 8601, UTC), such as
     /// `2025-01-20T10:00:00Z`.
     pub fetched: String,
-    /// The price of a divine orb in chaos orbs.
+    /// The price of a divine orb in the base currency.
     pub divine: Option<f64>,
+    /// The currency the amounts are in.
+    pub base: Base,
     /// In the order of the overview.
     lines: Vec<Price>,
     /// Where the lines of a name are in `lines`.
@@ -155,7 +179,7 @@ pub fn parse(body: &str, league: &str, fetched: &str) -> Result<PriceList, Parse
         .and_then(|line| line.graph.clone())
         .unwrap_or_default();
 
-    let mut list = PriceList::new(league, fetched, divine);
+    let mut list = PriceList::new(league, fetched, divine, Base::Chaos);
     for overview in overviews {
         let kind: Arc<str> = Arc::from(overview.kind.as_str());
         let in_divine: HashSet<usize> = overview
@@ -252,6 +276,7 @@ struct SavedRef<'a> {
     league: &'a str,
     fetched: &'a str,
     divine: Option<f64>,
+    base: Base,
     kinds: Vec<(&'a str, Vec<SavedLineRef<'a>>)>,
 }
 
@@ -264,6 +289,8 @@ struct Saved {
     league: String,
     fetched: String,
     divine: Option<f64>,
+    #[serde(default)]
+    base: Base,
     kinds: Vec<(String, Vec<SavedLine>)>,
 }
 
@@ -271,18 +298,24 @@ struct Saved {
 struct SavedLine(String, Option<String>, f64, Vec<Option<f64>>);
 
 impl PriceList {
-    fn new(league: &str, fetched: &str, divine: Option<f64>) -> PriceList {
+    pub(crate) fn new(
+        league: &str,
+        fetched: &str,
+        divine: Option<f64>,
+        base: Base,
+    ) -> PriceList {
         PriceList {
             league: league.to_owned(),
             fetched: fetched.to_owned(),
             divine,
+            base,
             lines: Vec::new(),
             by_name: HashMap::new(),
         }
     }
 
     /// Adds a price, unless one of the same kind, name and variant is there.
-    fn push(&mut self, price: Price) {
+    pub(crate) fn push(&mut self, price: Price) {
         let at = self.by_name.entry(price.name.clone()).or_default();
         let known = at.iter().any(|&at| {
             let kept = &self.lines[at];
@@ -353,7 +386,7 @@ impl PriceList {
                 saved.format
             )));
         }
-        let mut list = PriceList::new(&saved.league, &saved.fetched, saved.divine);
+        let mut list = PriceList::new(&saved.league, &saved.fetched, saved.divine, saved.base);
         for (kind, lines) in saved.kinds {
             let kind: Arc<str> = Arc::from(kind);
             for SavedLine(name, variant, chaos, trend) in lines {
@@ -371,7 +404,7 @@ impl PriceList {
     }
 
     /// Gives back the room the lists were grown with.
-    fn shrink(&mut self) {
+    pub(crate) fn shrink(&mut self) {
         self.lines.shrink_to_fit();
         for price in &mut self.lines {
             price.trend.shrink_to_fit();
@@ -405,6 +438,7 @@ impl PriceList {
             league: &self.league,
             fetched: &self.fetched,
             divine: self.divine,
+            base: self.base,
             kinds,
         })
         .map_err(|error| FileError::Format(error.to_string()))?;
@@ -432,7 +466,17 @@ impl PriceList {
     /// and its bytes in hexadecimal, so that two leagues never share a file
     /// and no name leaves the folder.
     pub fn path_for(league: &str) -> PathBuf {
+        Self::path_for_game(Game::Poe1, league)
+    }
+
+    /// As [`PriceList::path_for`], with the game in the file name for the
+    /// games after the first: `prices-poe2-<league>.json`.
+    pub fn path_for_game(game: Game, league: &str) -> PathBuf {
         let mut name = String::from("prices-");
+        if !game.tag().is_empty() {
+            name.push_str(game.tag());
+            name.push('-');
+        }
         for character in league.chars() {
             if character.is_alphanumeric() || matches!(character, ' ' | '-' | '_') {
                 name.push(character);

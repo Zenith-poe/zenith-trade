@@ -7,6 +7,8 @@
 //! sections. Everything else is kept as it is in `Item::sections`: the body part of a
 //! viscera (`Head`), for one.
 
+use crate::game::Game;
+
 const SEPARATOR: &str = "--------";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +105,7 @@ impl Influence {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
+    pub game: Game,
     pub class: String,
     pub rarity: Rarity,
     /// The name line, when the first section has one. A magic item has none: its only
@@ -156,16 +159,26 @@ pub enum ParseError {
 }
 
 pub fn parse_item(text: &str) -> Result<Item, ParseError> {
+    parse_item_for(text, Game::Poe1)
+}
+
+pub fn parse_item_for(text: &str, game: Game) -> Result<Item, ParseError> {
     // The game leaves a zero-width space where a line held a link (`Supported by Level 1
     // \u{200B}Multistrike`): no list writes one, so none is kept.
     let text = text.replace(['\u{200B}', '\u{200C}', '\u{200D}', '\u{FEFF}'], "");
     let sections = split_sections(&text);
 
-    let mut header = sections[0].iter().map(|line| line.trim_end());
-    let class = header
-        .next()
-        .and_then(|line| line.strip_prefix("Item Class: "))
-        .ok_or(ParseError::NotAnItem)?;
+    let header = sections[0].iter().map(|line| line.trim_end());
+    // A PoE 2 skill gem starts at its rarity line: it has no item class.
+    let mut header = header.peekable();
+    let class = if game == Game::Poe2 && header.peek().is_some_and(|line| line.starts_with("Rarity: Gem")) {
+        "Skill Gems"
+    } else {
+        header
+            .next()
+            .and_then(|line| line.strip_prefix("Item Class: "))
+            .ok_or(ParseError::NotAnItem)?
+    };
     let mut lines = header.map(|line| Some(line).filter(|line| !line.is_empty()));
     let after_class = lines.next().flatten().ok_or(ParseError::MissingRarity)?;
     let (rarity, first) = match after_class.strip_prefix("Rarity: ") {
@@ -244,6 +257,7 @@ pub fn parse_item(text: &str) -> Result<Item, ParseError> {
 
     let imbued = imbued && rarity == Rarity::Gem;
     Ok(Item {
+        game,
         class: class.to_string(),
         rarity,
         name,

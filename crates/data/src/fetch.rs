@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use ureq::Agent;
 use ureq::http::HeaderMap;
+use zenith_core::Game;
 
 /// Pause between two requests.
 pub const PAUSE: Duration = Duration::from_secs(2);
@@ -51,12 +52,22 @@ impl std::error::Error for FetchError {}
 /// `base_url` is the trade site in the application and a local server in
 /// tests; `user_agent` is sent as it is.
 pub fn fetch(base_url: &str, user_agent: &str) -> Result<(String, String, String), FetchError> {
-    fetch_paced(base_url, user_agent, PAUSE)
+    fetch_for(base_url, user_agent, Game::Poe1)
 }
 
-fn fetch_paced(
+/// [`fetch`] for one game: the lists of `/api/trade/data` or of `/api/trade2/data`.
+pub fn fetch_for(
     base_url: &str,
     user_agent: &str,
+    game: Game,
+) -> Result<(String, String, String), FetchError> {
+    fetch_game_paced(base_url, user_agent, game, PAUSE)
+}
+
+fn fetch_game_paced(
+    base_url: &str,
+    user_agent: &str,
+    game: Game,
     pause: Duration,
 ) -> Result<(String, String, String), FetchError> {
     let agent: Agent = Agent::config_builder()
@@ -70,17 +81,21 @@ fn fetch_paced(
         .into();
     let base_url = base_url.trim_end_matches('/');
 
-    let stats = list(&agent, base_url, "stats")?;
+    let stats = list(&agent, base_url, game, "stats")?;
     thread::sleep(pause);
-    let items = list(&agent, base_url, "items")?;
+    let items = list(&agent, base_url, game, "items")?;
     thread::sleep(pause);
-    let filters = list(&agent, base_url, "filters")?;
+    let filters = list(&agent, base_url, game, "filters")?;
     Ok((stats, items, filters))
 }
 
 /// One list, as text.
-fn list(agent: &Agent, base_url: &str, name: &str) -> Result<String, FetchError> {
-    let url = format!("{base_url}/api/trade/data/{name}");
+fn list(agent: &Agent, base_url: &str, game: Game, name: &str) -> Result<String, FetchError> {
+    let api = match game {
+        Game::Poe1 => "trade",
+        Game::Poe2 => "trade2",
+    };
+    let url = format!("{base_url}/api/{api}/data/{name}");
     let mut response = agent
         .get(&url)
         .call()

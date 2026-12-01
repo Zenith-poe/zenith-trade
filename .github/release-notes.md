@@ -1,8 +1,13 @@
 ## What's new
 
-- Boss fragments, invitations and keys show what their boss drops: up to eight of its most valuable uniques, gems and exclusive currency, priced from poe.ninja, with their pictures. Hover a cut name to read it whole. A Timeless emblem shows its own faction's jewel.
-- The header of a fragment names its type ("Fragment", "Invitation") instead of "Normal".
-- Stackable items show the poe.ninja price and its trend only: the live bulk offers are gone, and no trade request is made for them.
+- **Path of Exile 2.** The same keys and the same panel now work in Path of Exile 2. Zenith Trade sees which game is in front and uses its trade site, league and poe.ninja prices, in exalted.
+  - Rare gear, jewels, uniques, waystones and stackables (currency, runes, soul cores, omens).
+  - Rune and desecrated modifiers are marked. Unrevealed desecrated slots become a filter.
+  - Rune sockets are a chip like links, with a number you can change.
+  - Click the exchange rate to see it in divine or in chaos.
+- A new application icon, with a light outline in the system tray.
+- Eldritch invitations list their cheapest trade listings.
+- If the trade site changes its answers, Zenith Trade skips an unknown filter, tells you to update, and keeps the last league it knew.
 
 ## Install
 

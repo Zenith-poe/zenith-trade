@@ -1,6 +1,6 @@
 # Zenith Trade
 
-A price-check overlay for Path of Exile 1, on Windows.
+A price-check overlay for Path of Exile 1 and Path of Exile 2, on Windows.
 
 Hover an item, press a key, and a small panel next to the item tells you what it is worth and who is selling the same thing.
 
@@ -16,6 +16,15 @@ Hover an item, press a key, and a small panel next to the item tells you what it
 - **Chat and stash keys:** `/hideout` and other commands on a key, `Ctrl+wheel` over the inventory to change stash tab, wiki page of the item.
 - **Choices that stick:** buyout mode, currency, listing age; themes; every key can be changed.
 - **Updates itself** from the releases of this repository.
+
+## Path of Exile 2
+
+The same keys and the same panel work in Path of Exile 2. Zenith Trade sees which game is in front and uses its own trade site, league and price list.
+
+- Rare gear, jewels, uniques, waystones and stackables (currency, runes, soul cores, omens), priced in exalted from poe.ninja and on the trade site.
+- Rune and desecrated modifiers are told apart. Unrevealed desecrated slots become a filter.
+- Rune sockets work like links: one chip with a number you can change.
+- A click on the exchange rate shows it in divine or in chaos.
 
 ## What it will never do
 
@@ -47,7 +56,7 @@ The code is under the [MIT licence](LICENSE).
 
 Path of Exile, its name, item names and images belong to Grinding Gear Games. All rights reserved by Grinding Gear Games.
 
-- The application icon and the installer image (`crates/app/assets/divine-source.png`, `crates/app/assets/zenith.ico`, `installer/splash.png`) are the Divine Orb image from Path of Exile, © Grinding Gear Games. They are not covered by the MIT licence.
+- The application icon and the installer image (`crates/app/assets/icon-source.png`, `crates/app/assets/icon-small.png`, `crates/app/assets/zenith.ico`, `installer/splash.png`) were made for Zenith Trade and are covered by the MIT licence like the code.
 - Currency, item and influence icons are not shipped: Zenith Trade downloads them while it runs from the game's content network and from the community wiki, and keeps them in a local cache.
 - Prices come from the official trade site and from poe.ninja.
 - The screenshot shows Divine Orb and Chaos Orb icons, © Grinding Gear Games.

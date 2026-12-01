@@ -10,9 +10,9 @@
 //! `rolls` gives the values its minimum is set to in one gesture.
 
 use crate::quote::Quote;
-use zenith_core::matching::{MAP_BONUS, STORED_EXPERIENCE, MAP_MODIFIERS, MAP_PACK_SIZE, MAP_QUANTITY, MAP_RARITY, map_pseudo};
-use zenith_core::matching::{ARMOUR, BASE_PERCENTILE, ATTACKS_PER_SECOND, BLOCK, CRITICAL_CHANCE, ELEMENTAL_DPS, ENERGY_SHIELD, EVASION, PHYSICAL_DPS, TOTAL_DPS};
-use zenith_core::{Estimate, Filter, Influence, Item, Rarity, gem_level, open_affixes, parse_mods, parse_properties};
+use zenith_core::matching::{MAP_MAGIC_MONSTERS, MAP_RARE_MONSTERS, MAP_REVIVES, MAP_BONUS, MAP_TIER, STORED_EXPERIENCE, MAP_MODIFIERS, MAP_PACK_SIZE, MAP_QUANTITY, MAP_RARITY, map_pseudo};
+use zenith_core::matching::{ARMOUR, BASE_PERCENTILE, ATTACKS_PER_SECOND, BLOCK, CRITICAL_CHANCE, ELEMENTAL_DPS, ENERGY_SHIELD, EVASION, PHYSICAL_DPS, SPIRIT, TOTAL_DPS};
+use zenith_core::{Estimate, Filter, Game, Influence, Item, Rarity, gem_level, open_affixes, parse_mods, parse_properties};
 use zenith_trade::client::{BASE_URL, Budget};
 use zenith_trade::{Currency, GearSearch, Listed, Listing, SearchOptions, Status, gear_request, gem_request, unique_request, add_armour_filters, add_weapon_filters};
 
@@ -84,6 +84,9 @@ pub struct Options {
     pub item_level: Option<u32>,
     pub quality: Option<u32>,
     pub links: Option<u32>,
+    /// The least number of rune sockets (PoE 2): on from the start only when the item has more
+    /// than the normal maximum of its class.
+    pub rune_sockets: Option<u32>,
     /// Corrupted listings only, or only those that are not; `None` for both.
     pub corrupted: Option<bool>,
     /// The same for fractured listings. No chip shows it: it is part of a way of pricing.
@@ -111,18 +114,19 @@ pub struct Options {
 }
 
 impl Options {
-    /// What a check starts from: instant buyout, chaos and divine, three days, corrupted or not
+    /// What a check starts from: instant buyout, chaos and divine, corrupted or not
     /// like the item, and nothing else.
     pub fn of(item: &Item) -> Self {
         Self {
             // Gear asks for its base, a map for `Map (Tier 16)`, a cluster jewel for its size: the
             // player widens the search by switching it off.
-            base: item.rarity != Rarity::Unique && (item.class == "Maps" || zenith_data::category(&item.class).is_some()),
+            base: item.rarity != Rarity::Unique && (item.class == "Maps" || zenith_data::category_for(item.game, &item.class).is_some()),
             // A gem asks for the level and the quality it has.
             item_level: if item.rarity == Rarity::Gem { gem_level(item) } else { None },
             // A gem and a unique ask for the quality they have.
             quality: if matches!(item.rarity, Rarity::Gem | Rarity::Unique) { item.quality.filter(|quality| *quality > 0) } else { None },
             links: None,
+            rune_sockets: parse_properties(item).rune_sockets.filter(|sockets| *sockets > normal_rune_sockets(&item.class)),
             corrupted: Some(item.corrupted),
             fractured: None,
             influences: item.influences.iter().fold(0, |bits, influence| bits | influence.bit()),
@@ -137,9 +141,16 @@ impl Options {
             bulk: starts_in_bulk(item),
             status: Status::Securable,
             currency: Some(Currency::ChaosDivine),
-            listed: Some(Listed::Days3),
+            listed: None,
         }
     }
+}
+
+/// The rune sockets a base of this class normally has at most: two on a body armour and on every
+/// two-handed weapon, one on the other classes. More comes from a corruption.
+pub fn normal_rune_sockets(class: &str) -> u32 {
+    const TWO: [&str; 9] = ["Body Armours", "Two Hand Swords", "Two Hand Axes", "Two Hand Maces", "Quarterstaves", "Staves", "Bows", "Crossbows", "Talismans"];
+    if TWO.contains(&class) { 2 } else { 1 }
 }
 
 /// What a piece of gear is priced as.
@@ -211,6 +222,8 @@ pub struct Outcome {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Check {
     pub item: Item,
+    /// The game the item is of: what its search and its page are for.
+    pub game: Game,
     /// The properties that can be searched, then every mod.
     pub rows: Vec<Row>,
     /// The filters of the search, on or off. A row points at its own.
@@ -233,6 +246,8 @@ pub struct Check {
     pub result: Outcome,
     /// The size of the item's largest group of linked sockets; `None` when it has no socket.
     pub links: Option<u32>,
+    /// The number of rune sockets of a PoE 2 item; `None` when it has none.
+    pub rune_sockets: Option<u32>,
     /// An unidentified unique: the uniques the data pack knows on its base, to choose from, and
     /// the one chosen. Once one is chosen the search is the one of that unique by its name.
     pub candidates: Vec<String>,
@@ -287,9 +302,11 @@ impl Check {
         let mut check = Self {
             options: Options::of(&item),
             way: Way::Item,
+            game: item.game,
             defaults: filters.clone(),
             result: Outcome { loading: !matches!(plan, Plan::Nothing | Plan::Stack), ..Outcome::default() },
             links: parse_properties(&item).links,
+            rune_sockets: parse_properties(&item).rune_sockets,
             candidates: Vec::new(),
             candidate_icons: Vec::new(),
             unique: None,
@@ -607,6 +624,16 @@ impl Check {
                 click: Action::SetLinks(if asked.is_some() { None } else { Some(links) }),
             });
         }
+        if let Some(sockets) = self.rune_sockets.filter(|sockets| *sockets >= 1) {
+            let asked = chosen.rune_sockets;
+            chips.push(OptionChip {
+                option: ItemOption::RuneSockets,
+                label: "sockets".into(),
+                number: Some(asked.unwrap_or(sockets)),
+                on: asked.is_some(),
+                click: Action::SetRuneSockets(if asked.is_some() { None } else { Some(sockets) }),
+            });
+        }
         let exact = matches!(self.plan, Plan::Exact { .. });
         if !exact || self.item.corrupted || chosen.corrupted.is_some() {
             chips.push(OptionChip {
@@ -633,7 +660,8 @@ impl Check {
             chips.push(OptionChip { option: ItemOption::Any, label, number: None, on: self.any_count().is_some(), click: Action::ToggleAny });
         }
         // A rare with a free slot can be asked to have it still: off, as it asks for more than the item is.
-        if matches!(&self.plan, Plan::Gear { category, .. } if category != MAP_CATEGORY)
+        if self.game == Game::Poe1
+            && matches!(&self.plan, Plan::Gear { category, .. } if category != MAP_CATEGORY)
             && let Some((prefixes, suffixes)) = open_affixes(&self.item, &parse_mods(&self.item))
         {
             if prefixes > 0 {
@@ -652,7 +680,7 @@ impl Check {
         let chosen = &self.options;
         let gear = matches!(self.plan, Plan::Gear { .. } | Plan::Exact { .. });
         let mut chip = |option, label: &str, on, click| chips.push(OptionChip { option, label: label.into(), number: None, on, click });
-        if gear {
+        if gear && self.game == Game::Poe1 {
             for influence in &self.item.influences {
                 let on = chosen.influences & influence.bit() != 0;
                 chip(ItemOption::Influence, influence.label(), on, Action::ToggleInfluence(*influence));
@@ -677,7 +705,7 @@ impl Check {
     pub fn setting_label(&self, setting: Setting) -> &'static str {
         match setting {
             Setting::Status => status_label(self.options.status),
-            Setting::Currency => currency_label(self.options.currency),
+            Setting::Currency => currency_label(self.game, self.options.currency),
             Setting::Listed => listed_label(self.options.listed),
         }
     }
@@ -686,7 +714,7 @@ impl Check {
     pub fn trade_url(&self) -> Option<String> {
         let league = self.result.league.as_deref()?;
         let query = self.result.query_id.as_deref()?;
-        Some(format!("{}{}/{}", trade_page(), encode(league), encode(query)))
+        Some(zenith_trade::client::site_search_url(self.game, league, query))
     }
 }
 
@@ -748,6 +776,8 @@ pub enum ItemOption {
     ItemLevel,
     Quality,
     Links,
+    /// The least number of rune sockets (PoE 2).
+    RuneSockets,
     Corrupted,
     /// One influence or the synthesis.
     Influence,
@@ -853,11 +883,21 @@ fn status_label(status: Status) -> &'static str {
     }
 }
 
-fn currency_label(currency: Option<Currency>) -> &'static str {
+/// What the currency chip says: the base orb of the game asked for is chaos or exalted.
+fn currency_label(game: Game, currency: Option<Currency>) -> &'static str {
+    match (game, currency) {
+        (Game::Poe2, Some(Currency::ChaosDivine)) => "Exalted and divine",
+        (Game::Poe2, Some(Currency::Exalted)) => "Exalted only",
+        _ => currency_label_of(currency.map(|currency| currency.in_game(game))),
+    }
+}
+
+fn currency_label_of(currency: Option<Currency>) -> &'static str {
     match currency {
         Some(Currency::ChaosDivine) => "Chaos and divine",
         Some(Currency::Chaos) => "Chaos only",
         Some(Currency::Divine) => "Divine only",
+        Some(Currency::Exalted) => "Exalted only",
         None => "Any currency",
     }
 }
@@ -875,6 +915,16 @@ fn listed_label(listed: Option<Listed>) -> &'static str {
 const CORRUPTED: [Option<bool>; 3] = [Some(false), Some(true), None];
 pub const STATUSES: [Status; 2] = [Status::Securable, Status::Available];
 pub const CURRENCIES: [Option<Currency>; 4] = [Some(Currency::ChaosDivine), Some(Currency::Chaos), Some(Currency::Divine), None];
+/// The second game's choices: exalted stands where the first game has chaos, and chaos comes after.
+pub const CURRENCIES_POE2: [Option<Currency>; 5] = [Some(Currency::ChaosDivine), Some(Currency::Exalted), Some(Currency::Chaos), Some(Currency::Divine), None];
+
+/// The currency choices a chip offers in `game`, in click order.
+pub fn currencies(game: Game) -> &'static [Option<Currency>] {
+    match game {
+        Game::Poe1 => &CURRENCIES,
+        Game::Poe2 => &CURRENCIES_POE2,
+    }
+}
 pub const AGES: [Option<Listed>; 4] = [Some(Listed::Days3), Some(Listed::Day1), Some(Listed::Week1), None];
 
 /// The value after `now` in `values`, going round; the first one for a value that is not there.
@@ -924,9 +974,10 @@ pub fn choices(check: &Check, chip: Chip) -> Vec<Choice<'_>> {
             .into_iter()
             .map(|value| Choice { label: status_label(value), action: Action::SetStatus(value), current: options.status == value })
             .collect(),
-        Chip::Setting(Setting::Currency) => CURRENCIES
-            .into_iter()
-            .map(|value| Choice { label: currency_label(value), action: Action::SetCurrency(value), current: options.currency == value })
+        Chip::Setting(Setting::Currency) => currencies(check.game)
+            .iter()
+            .copied()
+            .map(|value| Choice { label: currency_label(check.game, value), action: Action::SetCurrency(value), current: options.currency.map(|currency| currency.in_game(check.game)) == value })
             .collect(),
         Chip::Setting(Setting::Listed) => AGES
             .into_iter()
@@ -975,6 +1026,7 @@ pub enum Action {
     SetItemLevel(Option<u32>),
     SetQuality(Option<u32>),
     SetLinks(Option<u32>),
+    SetRuneSockets(Option<u32>),
     ToggleInfluence(Influence),
     ToggleMirrored,
     ToggleSplit,
@@ -1116,6 +1168,7 @@ pub fn apply(check: &mut Check, action: &Action) -> Effect {
         Action::SetItemLevel(level) => check.options.item_level = level,
         Action::SetQuality(quality) => check.options.quality = quality,
         Action::SetLinks(links) => check.options.links = links,
+        Action::SetRuneSockets(sockets) => check.options.rune_sockets = sockets,
         Action::ToggleFoulborn => check.options.foulborn = if check.options.foulborn.is_some() { None } else { Some(true) },
         Action::ToggleMagic => check.options.magic = !check.options.magic,
         Action::ToggleBulk => check.options.bulk = !check.options.bulk,
@@ -1129,7 +1182,7 @@ pub fn apply(check: &mut Check, action: &Action) -> Effect {
         Action::SetCorrupted(corrupted) => check.options.corrupted = corrupted,
         Action::CycleStatus => check.options.status = next(&STATUSES, check.options.status),
         Action::SetStatus(status) => check.options.status = status,
-        Action::CycleCurrency => check.options.currency = next(&CURRENCIES, check.options.currency),
+        Action::CycleCurrency => check.options.currency = next(currencies(check.game), check.options.currency.map(|currency| currency.in_game(check.game))),
         Action::SetCurrency(currency) => check.options.currency = currency,
         Action::CycleListed => check.options.listed = next(&AGES, check.options.listed),
         Action::SetListed(listed) => check.options.listed = listed,
@@ -1286,6 +1339,15 @@ pub fn act(check: &mut Check, action: &Action, budget: Budget) -> Effect {
     }
 }
 
+/// The stackables that are not sold on the exchange but through ordinary listings: the Eldritch
+/// invitations. They are priced from the list and show their cheapest listings too.
+pub const TRADE_LISTED: [&str; 4] = ["Incandescent Invitation", "Screaming Invitation", "Polaric Invitation", "Writhing Invitation"];
+
+/// Whether the stackable is one of `TRADE_LISTED`.
+pub fn is_trade_listed(item: &Item) -> bool {
+    TRADE_LISTED.contains(&crate::quote::name_of(item))
+}
+
 /// What "Search again" sends: for a unique its name, for other gear its category, the filters
 /// that are on, each where the site expects it, and the options. `None` for an item that is not
 /// searched. Gear is asked for as anything but a unique; an item searched by its very base has
@@ -1310,12 +1372,15 @@ pub fn request(check: &Check) -> Option<serde_json::Value> {
         mutated: chosen.foulborn,
         vestigial: check.item.vestigial.then_some(true),
         imbued: check.item.imbued.then_some(true),
+        game: check.game,
     };
     // The unique chosen for an unidentified one: the search of that unique, still unidentified.
     if let (Some(name), Plan::Gear { .. }) = (&check.unique, &check.plan) {
         return Some(unique_request(search_name(name), &check.item.base, chosen.links, &[], &options));
     }
     match &check.plan {
+        // An invitation is not on the exchange: it is searched by its type, like a gem.
+        Plan::Stack if is_trade_listed(&check.item) => Some(gem_request(crate::quote::name_of(&check.item), None, None, None, &[], &options)),
         Plan::Nothing | Plan::NeedsData | Plan::Stack => None,
         Plan::Gem { name, disc } => {
             // An imbued gem asks for the support built into it.
@@ -1326,7 +1391,7 @@ pub fn request(check: &Check) -> Option<serde_json::Value> {
             let name = check.item.name.as_deref()?;
             let stats: Vec<_> = check.filters.iter().filter(|filter| filter.on && !is_property(&filter.id)).map(|filter| (filter.id.clone(), filter.min, filter.max)).collect();
             let mut request = unique_request(search_name(name), &check.item.base, chosen.links, &stats, &options);
-            let mut weapon = GearSearch::default();
+            let mut weapon = GearSearch { rune_sockets_min: chosen.rune_sockets, ..GearSearch::default() };
             let whole = |bound: Option<f64>| bound.map(|bound| bound.max(0.0) as u32);
             for filter in check.filters.iter().filter(|filter| filter.on) {
                 match filter.id.as_str() {
@@ -1339,13 +1404,22 @@ pub fn request(check: &Check) -> Option<serde_json::Value> {
                     _ => {}
                 }
             }
-            add_weapon_filters(&mut request, &weapon);
-            add_armour_filters(&mut request, &weapon);
-            zenith_trade::add_quality(&mut request, chosen.quality);
+            if check.game == Game::Poe2 {
+                zenith_trade::query::add_equipment_filters(&mut request, &weapon);
+                add_poe2_quality(&mut request, chosen.quality);
+            } else {
+                add_weapon_filters(&mut request, &weapon);
+                add_armour_filters(&mut request, &weapon);
+                zenith_trade::add_quality(&mut request, chosen.quality);
+            }
             if check.item.class == "Maps" {
                 as_unique_map(&mut request, search_name(name), &check.item.base);
             }
-            Some(grouped(check, request))
+            let mut request = grouped(check, request);
+            if check.game == Game::Poe2 {
+                legacy_group(check, &mut request);
+            }
+            Some(request)
         }
         Plan::Gear { category, .. } if category == MAP_CATEGORY && chosen.bulk => Some(serde_json::json!({ BULK: crate::quote::name_of(&check.item) })),
         Plan::Gear { category, base } | Plan::Exact { category, base } => {
@@ -1361,6 +1435,7 @@ pub fn request(check: &Check) -> Option<serde_json::Value> {
                 quality_min: chosen.quality,
                 quality_max: zenith_trade::jewellery_quality_max(category, chosen.quality),
                 links_min: chosen.links,
+                rune_sockets_min: chosen.rune_sockets,
                 fractured: chosen.fractured,
                 // A map is searched at its tier, whatever else is asked.
                 map_tier: if category == MAP_CATEGORY { parse_properties(&check.item).map_tier } else { None },
@@ -1378,15 +1453,21 @@ pub fn request(check: &Check) -> Option<serde_json::Value> {
                     BLOCK => (search.block_min, search.block_max) = (whole(filter.min), whole(filter.max)),
                     BASE_PERCENTILE => search.base_percentile_min = whole(filter.min),
                     STORED_EXPERIENCE => search.stored_experience_min = filter.min.map(|millions| (millions.max(0.0) * 1_000_000.0).round() as u64),
+                    // A waystone's tier is a row like any other: asked only while it is on.
+                    MAP_TIER if category == WAYSTONE_CATEGORY => search.map_tier = whole(filter.min),
                     MAP_BONUS => search.map_bonus_min = whole(filter.min),
                     MAP_QUANTITY => search.map_quantity_min = whole(filter.min),
                     MAP_RARITY => search.map_rarity_min = whole(filter.min),
                     MAP_PACK_SIZE => search.map_pack_size_min = whole(filter.min),
+                    MAP_RARE_MONSTERS => search.map_rare_monsters_min = whole(filter.min),
+                    MAP_MAGIC_MONSTERS => search.map_magic_monsters_min = whole(filter.min),
+                    MAP_REVIVES => search.map_revives_min = whole(filter.min),
                     PHYSICAL_DPS => (search.pdps_min, search.pdps_max) = (filter.min, filter.max),
                     ELEMENTAL_DPS => (search.edps_min, search.edps_max) = (filter.min, filter.max),
                     TOTAL_DPS => (search.dps_min, search.dps_max) = (filter.min, filter.max),
                     CRITICAL_CHANCE => (search.crit_min, search.crit_max) = (filter.min, filter.max),
                     ATTACKS_PER_SECOND => (search.aps_min, search.aps_max) = (filter.min, filter.max),
+                    SPIRIT => search.spirit_min = whole(filter.min),
                     id if map_pseudo(id).is_some() => {
                         // The number of affixes is asked exactly.
                         let max = if id == MAP_MODIFIERS { filter.min } else { filter.max };
@@ -1429,6 +1510,47 @@ fn grouped(check: &Check, mut request: serde_json::Value) -> serde_json::Value {
     request
 }
 
+/// The legacy option stat of a PoE 2 Mageblood: one filter per legacy the belt has.
+const LEGACY_STAT: &str = "explicit.stat_264262054";
+
+/// The slots of a Mageblood.
+const LEGACY_SLOTS: usize = 4;
+
+/// The legacies the site lists for a Mageblood, `explicit.stat_264262054|1` to `|14`. The request
+/// is built without the data pack, so the list is a constant.
+const LEGACY_COUNT: u32 = 14;
+
+/// A Mageblood with a repeated legacy is worth the same whichever legacy repeats, but a belt with
+/// another legacy in a slot is a different item. The site lists a repeat as another entry, so the
+/// belt is bound by excluding every legacy the item does not have, in a `not` group. A legacy that
+/// is turned off is allowed, not required: it is left out of the group too.
+/// The line the head shows for a Mageblood with a repeated legacy: the search takes any of its
+/// legacies as the repeat. `None` when the belt has four different legacies, or none.
+pub fn legacy_note(check: &Check) -> Option<&'static str> {
+    let legacies = check.filters.iter().filter(|filter| filter.id.starts_with(&format!("{LEGACY_STAT}|"))).count();
+    (legacies > 0 && legacies < LEGACY_SLOTS).then_some("Any legacy may be the duplicate")
+}
+
+fn legacy_group(check: &Check, request: &mut serde_json::Value) {
+    let option = |id: &str| id.strip_prefix(LEGACY_STAT).and_then(|rest| rest.strip_prefix('|')).map(str::to_owned);
+    let have: Vec<String> = check.filters.iter().filter_map(|filter| option(&filter.id)).collect();
+    if have.is_empty() || have.len() >= LEGACY_SLOTS {
+        return;
+    }
+    let off: Vec<String> = check.filters.iter().filter(|filter| !filter.on).filter_map(|filter| option(&filter.id)).collect();
+    let excluded: Vec<serde_json::Value> = (1..=LEGACY_COUNT)
+        .map(|number| number.to_string())
+        .filter(|number| !have.contains(number) && !off.contains(number))
+        .map(|number| serde_json::json!({ "id": format!("{LEGACY_STAT}|{number}"), "disabled": false }))
+        .collect();
+    let Some(groups) = request.pointer_mut("/query/stats").and_then(serde_json::Value::as_array_mut) else { return };
+    // The legacies join the excluded stats of the search when it has some.
+    match groups.iter_mut().find(|group| group["type"] == "not").and_then(|group| group["filters"].as_array_mut()) {
+        Some(filters) => filters.extend(excluded),
+        None => groups.push(serde_json::json!({ "type": "not", "filters": excluded })),
+    }
+}
+
 /// The site has no "any" option for a stat of options: any boss of a family is asked as a count
 /// group, one of its four bosses.
 fn any_boss_group(request: &mut serde_json::Value) {
@@ -1457,6 +1579,20 @@ const VOID_DEATH: &str = "explicit.stat_1095765106";
 
 /// The trade category of maps.
 pub const MAP_CATEGORY: &str = "map";
+
+/// The trade category of PoE 2 waystones.
+pub const WAYSTONE_CATEGORY: &str = "map.waystone";
+
+/// The least quality of a PoE 2 unique's search: the site keeps it with the type filters.
+fn add_poe2_quality(request: &mut serde_json::Value, quality_min: Option<u32>) {
+    let Some(quality) = quality_min else { return };
+    if let Some(filters) = request.pointer_mut("/query/filters").and_then(serde_json::Value::as_object_mut) {
+        let group = filters.entry("type_filters").or_insert_with(|| serde_json::json!({ "filters": {} }));
+        if let Some(group) = group.get_mut("filters").and_then(serde_json::Value::as_object_mut) {
+            group.insert("quality".into(), serde_json::json!({ "min": quality }));
+        }
+    }
+}
 
 /// The key of the request of a check priced on the bulk exchange: `{"bulk": "Nightmare Map"}`,
 /// the name the exchange is asked for. No search request has it.
@@ -1567,14 +1703,14 @@ pub fn search_name(name: &str) -> &str {
 }
 
 /// Where the page of a search is: the league and the id of the search follow.
-fn trade_page() -> String {
-    format!("{BASE_URL}/trade/search/")
+fn trade_pages() -> [String; 2] {
+    [format!("{BASE_URL}/trade/search/"), format!("{BASE_URL}/trade2/search/poe2/")]
 }
 
 /// Whether `url` is the page of a search on the trade site and nothing else: the only thing the
 /// application ever hands to the system to open.
 pub fn is_trade_url(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix(trade_page().as_str()) else {
+    let Some(rest) = trade_pages().iter().find_map(|page| url.strip_prefix(page.as_str())) else {
         return false;
     };
     let plain = |part: &str| {

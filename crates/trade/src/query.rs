@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use zenith_core::Game;
 
 /// Which sellers a search keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,6 +21,19 @@ pub enum Currency {
     ChaosDivine,
     Chaos,
     Divine,
+    /// The second game's base orb; the first game has no such choice.
+    Exalted,
+}
+
+impl Currency {
+    /// The choice as `game` knows it: the first game has no exalted choice and falls back to its
+    /// default, chaos and divine.
+    pub fn in_game(self, game: Game) -> Self {
+        match (game, self) {
+            (Game::Poe1, Self::Exalted) => Self::ChaosDivine,
+            _ => self,
+        }
+    }
 }
 
 /// The oldest a listing may be.
@@ -67,6 +81,8 @@ pub struct SearchOptions {
     pub vestigial: Option<bool>,
     /// Imbued gems only, or only those that are not; `None` for both.
     pub imbued: Option<bool>,
+    /// The game whose trade site is searched.
+    pub game: Game,
 }
 
 impl Default for SearchOptions {
@@ -74,7 +90,7 @@ impl Default for SearchOptions {
         Self {
             status: Status::Securable,
             currency: Some(Currency::ChaosDivine),
-            listed: Some(Listed::Days3),
+            listed: None,
             corrupted: None,
             influences: 0,
             mirrored: None,
@@ -83,6 +99,7 @@ impl Default for SearchOptions {
             mutated: None,
             vestigial: None,
             imbued: None,
+            game: Game::Poe1,
         }
     }
 }
@@ -103,7 +120,9 @@ pub fn unique_request(
     let mut sockets = Map::new();
     add_range(&mut sockets, "links", links_min, None);
     let mut filters = Map::new();
-    add_group(&mut filters, "socket_filters", sockets);
+    if opts.game == Game::Poe1 {
+        add_group(&mut filters, "socket_filters", sockets);
+    }
     add_group(&mut filters, "trade_filters", trade_filters(opts));
     add_group(&mut filters, "misc_filters", misc_filters(opts));
     json!({
@@ -129,6 +148,16 @@ fn weapon_filters(search: &GearSearch<'_>) -> Map<String, Value> {
     weapon
 }
 
+/// The PoE 2 equipment filters: weapon and armour ones together, spirit and rune sockets.
+fn equipment_filters(search: &GearSearch<'_>) -> Map<String, Value> {
+    let mut equipment = weapon_filters(search);
+    equipment.extend(armour_filters(search));
+    equipment.remove("base_defence_percentile");
+    add_range(&mut equipment, "spirit", search.spirit_min, None);
+    add_range(&mut equipment, "rune_sockets", search.rune_sockets_min, None);
+    equipment
+}
+
 /// Adds the weapon filters of `search` to a request built without them, such as a unique's.
 pub fn add_weapon_filters(request: &mut Value, search: &GearSearch<'_>) {
     let weapon = weapon_filters(search);
@@ -137,6 +166,18 @@ pub fn add_weapon_filters(request: &mut Value, search: &GearSearch<'_>) {
     }
     if let Some(filters) = request.pointer_mut("/query/filters").and_then(Value::as_object_mut) {
         add_group(filters, "weapon_filters", weapon);
+    }
+}
+
+/// Adds the weapon and armour filters of `search`, and the spirit and rune sockets, to a PoE 2
+/// request: the site has one `equipment_filters` group for all of them.
+pub fn add_equipment_filters(request: &mut Value, search: &GearSearch<'_>) {
+    let equipment = equipment_filters(search);
+    if equipment.is_empty() {
+        return;
+    }
+    if let Some(filters) = request.pointer_mut("/query/filters").and_then(Value::as_object_mut) {
+        add_group(filters, "equipment_filters", equipment);
     }
 }
 
@@ -195,9 +236,16 @@ pub fn gem_request(
 ) -> Value {
     let mut misc = Map::new();
     add_range(&mut misc, "gem_level", level_min, None);
-    add_range(&mut misc, "quality", quality_min, None);
+    if opts.game == Game::Poe1 {
+        add_range(&mut misc, "quality", quality_min, None);
+    }
     misc.extend(misc_filters(opts));
     let mut filters = Map::new();
+    if opts.game == Game::Poe2 {
+        let mut kind = Map::new();
+        add_range(&mut kind, "quality", quality_min, None);
+        add_group(&mut filters, "type_filters", kind);
+    }
     add_group(&mut filters, "misc_filters", misc);
     add_group(&mut filters, "trade_filters", trade_filters(opts));
     let kind = match disc {
@@ -259,6 +307,13 @@ pub struct GearSearch<'a> {
     pub map_quantity_min: Option<u32>,
     pub map_rarity_min: Option<u32>,
     pub map_pack_size_min: Option<u32>,
+    /// PoE 2 waystones: the least of the rare monsters, the magic monsters and the revives.
+    pub map_rare_monsters_min: Option<u32>,
+    pub map_magic_monsters_min: Option<u32>,
+    pub map_revives_min: Option<u32>,
+    /// PoE 2: the least spirit and the least rune sockets.
+    pub spirit_min: Option<u32>,
+    pub rune_sockets_min: Option<u32>,
     /// The unique a Valdo map gives once completed.
     pub map_reward: Option<&'a str>,
     /// A blighted map: the discriminator (`blighted`, `uberblighted`) that makes `base` the id of
@@ -309,43 +364,59 @@ pub fn gear_request(search: &GearSearch<'_>, opts: &SearchOptions) -> Value {
     let mut sockets = Map::new();
     add_range(&mut sockets, "links", search.links_min, None);
 
+    let poe2 = opts.game == Game::Poe2;
     let mut misc = Map::new();
-    add_range(&mut misc, "ilvl", search.item_level_min, None);
-    add_range(&mut misc, "quality", search.quality_min, search.quality_max);
+    if !poe2 {
+        add_range(&mut misc, "ilvl", search.item_level_min, None);
+        add_range(&mut misc, "quality", search.quality_min, search.quality_max);
+    } else {
+        add_range(&mut kind, "ilvl", search.item_level_min, None);
+        add_range(&mut kind, "quality", search.quality_min, search.quality_max);
+    }
     if let Some(fractured) = search.fractured {
         misc.insert("fractured_item".into(), yes_or_no(fractured));
     }
-    if let Some(xp) = search.stored_experience_min {
+    if let (Some(xp), false) = (search.stored_experience_min, poe2) {
         misc.insert("stored_experience".into(), json!({ "min": xp }));
     }
     misc.extend(misc_filters(opts));
 
-    let mut armour = Map::new();
-    armour.extend(armour_filters(search));
-
     let mut map = Map::new();
-    add_range(&mut map, "map_tier", search.map_tier, search.map_tier);
-    add_range(&mut map, "map_bonus", search.map_bonus_min, None);
-    add_range(&mut map, "map_iiq", search.map_quantity_min, None);
-    add_range(&mut map, "map_iir", search.map_rarity_min, None);
-    add_range(&mut map, "map_packsize", search.map_pack_size_min, None);
-    if let Some(reward) = search.map_reward {
-        map.insert("map_completion_reward".into(), json!({ "option": reward }));
+    if poe2 {
+        add_range(&mut map, "map_tier", search.map_tier, search.map_tier);
+        add_range(&mut map, "map_packsize", search.map_pack_size_min, None);
+        add_range(&mut map, "map_iir", search.map_rarity_min, None);
+        add_range(&mut map, "map_bonus", search.map_bonus_min, None);
+        add_range(&mut map, "map_rare_monsters", search.map_rare_monsters_min, None);
+        add_range(&mut map, "map_magic_monsters", search.map_magic_monsters_min, None);
+        add_range(&mut map, "map_revives", search.map_revives_min, None);
+    } else {
+        add_range(&mut map, "map_tier", search.map_tier, search.map_tier);
+        add_range(&mut map, "map_bonus", search.map_bonus_min, None);
+        add_range(&mut map, "map_iiq", search.map_quantity_min, None);
+        add_range(&mut map, "map_iir", search.map_rarity_min, None);
+        add_range(&mut map, "map_packsize", search.map_pack_size_min, None);
+        if let Some(reward) = search.map_reward {
+            map.insert("map_completion_reward".into(), json!({ "option": reward }));
+        }
+        match search.map_blight {
+            Some("blighted") => _ = map.insert("map_blighted".into(), json!({ "option": "true" })),
+            Some("uberblighted") => _ = map.insert("map_uberblighted".into(), json!({ "option": "true" })),
+            _ => {}
+        }
     }
-    match search.map_blight {
-        Some("blighted") => _ = map.insert("map_blighted".into(), json!({ "option": "true" })),
-        Some("uberblighted") => _ = map.insert("map_uberblighted".into(), json!({ "option": "true" })),
-        _ => {}
-    }
-
-    let weapon = weapon_filters(search);
 
     let mut filters = Map::new();
     add_group(&mut filters, "type_filters", kind);
-    add_group(&mut filters, "socket_filters", sockets);
-    add_group(&mut filters, "misc_filters", misc);
-    add_group(&mut filters, "armour_filters", armour);
-    add_group(&mut filters, "weapon_filters", weapon);
+    if poe2 {
+        add_group(&mut filters, "equipment_filters", equipment_filters(search));
+        add_group(&mut filters, "misc_filters", misc);
+    } else {
+        add_group(&mut filters, "socket_filters", sockets);
+        add_group(&mut filters, "misc_filters", misc);
+        add_group(&mut filters, "armour_filters", armour_filters(search));
+        add_group(&mut filters, "weapon_filters", weapon_filters(search));
+    }
     add_group(&mut filters, "map_filters", map);
     add_group(&mut filters, "trade_filters", trade_filters(opts));
 
@@ -407,7 +478,9 @@ fn stat_filters(stats: &[Stat]) -> Vec<Value> {
         .map(|(id, min, max)| {
             // An imbued gem's support: the site lists one stat per gem, the `|` part of the id,
             // and asks it without a value.
-            if id.starts_with("imbued.") {
+            // A legacy of a PoE 2 Mageblood is a stat of its own too, asked by its `|` id alone.
+            // A notable a PoE 2 jewel allocates (`enchant.stat_2954116742|28482`) is the same.
+            if id.starts_with("imbued.") || id.starts_with("explicit.stat_264262054|") || id.starts_with("enchant.stat_2954116742|") {
                 return json!({ "id": id, "disabled": false });
             }
             // A stat of options, `implicit.stat_3624393862|4`: the option is the value.
@@ -431,7 +504,14 @@ fn stat_filters(stats: &[Stat]) -> Vec<Value> {
 fn trade_filters(opts: &SearchOptions) -> Map<String, Value> {
     let mut trade = Map::new();
     if let Some(currency) = opts.currency {
-        trade.insert("price".into(), json!({ "option": currency }));
+        let option = match (opts.game, currency.in_game(opts.game)) {
+            (Game::Poe2, Currency::ChaosDivine) => json!("exalted_divine"),
+            (Game::Poe2, Currency::Exalted) => json!("exalted"),
+            (Game::Poe2, Currency::Chaos) => json!("chaos"),
+            (Game::Poe2, Currency::Divine) => json!("divine"),
+            (Game::Poe1, currency) => json!(currency),
+        };
+        trade.insert("price".into(), json!({ "option": option }));
     }
     if let Some(listed) = opts.listed {
         trade.insert("indexed".into(), json!({ "option": listed }));
@@ -444,6 +524,15 @@ fn misc_filters(opts: &SearchOptions) -> Map<String, Value> {
     let mut misc = Map::new();
     if let Some(corrupted) = opts.corrupted {
         misc.insert("corrupted".into(), yes_or_no(corrupted));
+    }
+    if opts.game == Game::Poe2 {
+        // PoE 2 has no influences, split, vestigial or imbued gems.
+        for (id, value) in [("mirrored", opts.mirrored), ("identified", opts.identified), ("mutated", opts.mutated)] {
+            if let Some(value) = value {
+                misc.insert(id.into(), yes_or_no(value));
+            }
+        }
+        return misc;
     }
     for (bit, id) in INFLUENCE_FILTERS.iter().enumerate() {
         if opts.influences & (1 << bit) != 0 {
@@ -503,4 +592,25 @@ fn number(value: f64) -> Value {
     } else {
         json!(value)
     }
+}
+
+/// The stat id a "Unknown stat provided: <id>" answer names; `None` for any other message.
+pub fn unknown_stat(message: &str) -> Option<String> {
+    let rest = message.split_once("Unknown stat provided:")?.1;
+    let id = rest.trim().split(|c: char| c.is_whitespace() || c == ',').next()?.trim_matches(['"', '\'', '.']);
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+/// `body` without the stat filter `id`; `None` when the request has no such filter.
+pub fn without_stat(body: &Value, id: &str) -> Option<Value> {
+    let mut out = body.clone();
+    let mut dropped = false;
+    for group in out.pointer_mut("/query/stats")?.as_array_mut()? {
+        if let Some(filters) = group.get_mut("filters").and_then(Value::as_array_mut) {
+            let before = filters.len();
+            filters.retain(|filter| filter.get("id").and_then(Value::as_str) != Some(id));
+            dropped |= filters.len() != before;
+        }
+    }
+    dropped.then_some(out)
 }

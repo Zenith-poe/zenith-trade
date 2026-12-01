@@ -4,6 +4,7 @@
 
 pub mod fetch;
 pub mod list;
+pub mod poe2;
 
 pub use fetch::{FetchError, SOURCE, fetch};
-pub use list::{FileError, ParseError, Price, PriceList, parse, sparkline};
+pub use list::{Base, FileError, ParseError, Price, PriceList, parse, sparkline};

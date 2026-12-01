@@ -6,9 +6,9 @@ pub mod classes;
 pub mod fetch;
 pub mod pack;
 
-pub use build::{BuildError, build};
-pub use classes::{CLASSES, category, is_local_class};
-pub use fetch::{FetchError, fetch};
+pub use build::{BuildError, build, build_for};
+pub use classes::{CLASSES, CLASSES_POE2, category, category_for, is_local_class, is_local_class_for};
+pub use fetch::{FetchError, fetch, fetch_for};
 pub use pack::{Changes, Pack, PackError, changes};
 
 /// The variant mod lines of the uniques that draw them from a pool (Zana's Ingenuity), from

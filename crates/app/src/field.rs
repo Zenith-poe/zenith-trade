@@ -26,6 +26,8 @@ pub enum Target {
     ItemLevel,
     /// The least quality.
     Quality,
+    /// The number of rune sockets the search asks for.
+    RuneSockets,
 }
 
 impl Target {
@@ -41,7 +43,7 @@ impl Target {
     pub fn filter(self) -> Option<usize> {
         match self {
             Target::Min(filter) | Target::Max(filter) => Some(filter),
-            Target::ItemLevel | Target::Quality => None,
+            Target::ItemLevel | Target::Quality | Target::RuneSockets => None,
         }
     }
 
@@ -50,7 +52,7 @@ impl Target {
         match self {
             Target::Min(_) => Some(Bound::Min),
             Target::Max(_) => Some(Bound::Max),
-            Target::ItemLevel | Target::Quality => None,
+            Target::ItemLevel | Target::Quality | Target::RuneSockets => None,
         }
     }
 
@@ -62,7 +64,16 @@ impl Target {
     /// The most the number of a chip can be: an item level goes to 100, and no quality has three
     /// figures.
     fn most(self) -> u32 {
-        if self == Target::ItemLevel { 100 } else { 99 }
+        match self {
+            Target::ItemLevel => 100,
+            Target::RuneSockets => u32::MAX,
+            _ => 99,
+        }
+    }
+
+    /// The least the number of a chip can be: rune sockets start at one.
+    fn least(self) -> u32 {
+        u32::from(self == Target::RuneSockets)
     }
 }
 
@@ -259,8 +270,12 @@ impl Editor {
 pub fn shown(check: &Check, target: Target) -> bool {
     match target {
         Target::Min(filter) | Target::Max(filter) => check.filters.get(filter).is_some_and(|filter| filter.on),
-        Target::ItemLevel | Target::Quality => {
-            let option = if target == Target::ItemLevel { ItemOption::ItemLevel } else { ItemOption::Quality };
+        Target::ItemLevel | Target::Quality | Target::RuneSockets => {
+            let option = match target {
+                Target::ItemLevel => ItemOption::ItemLevel,
+                Target::RuneSockets => ItemOption::RuneSockets,
+                _ => ItemOption::Quality,
+            };
             check.option_chips().iter().any(|chip| chip.option == option && chip.on)
         }
     }
@@ -283,7 +298,7 @@ pub fn has_fields(check: &Check, row: &crate::check::Row) -> bool {
 /// The fields the panel shows, in the order Tab goes through them: the numbers of the chips that
 /// are on, then the rows that are searched as the panel lists them, the minimum then the maximum.
 pub fn order(check: &Check) -> Vec<Target> {
-    let of_chips = [Target::ItemLevel, Target::Quality].into_iter().filter(|target| shown(check, *target));
+    let of_chips = [Target::ItemLevel, Target::Quality, Target::RuneSockets].into_iter().filter(|target| shown(check, *target));
     let of_rows = check
         .rows
         .iter()
@@ -301,6 +316,7 @@ fn bound_of(check: &Check, target: Target) -> Option<f64> {
         Target::Max(filter) => check.filters.get(filter)?.max,
         Target::ItemLevel => check.options.item_level.map(f64::from),
         Target::Quality => check.options.quality.map(f64::from),
+        Target::RuneSockets => check.options.rune_sockets.map(f64::from),
     }
 }
 
@@ -316,12 +332,13 @@ pub fn invalid(check: &Check, target: Target) -> bool {
 
 /// The action that gives a field this bound. A chip left without a number is switched off.
 fn set(target: Target, bound: Option<f64>) -> Action {
-    let whole = |bound: Option<f64>| bound.filter(|bound| bound.is_finite()).map(|bound| (bound.max(0.0) as u32).min(target.most()));
+    let whole = |bound: Option<f64>| bound.filter(|bound| bound.is_finite()).map(|bound| (bound.max(f64::from(target.least())) as u32).min(target.most()));
     match target {
         Target::Min(filter) => Action::SetMin(filter, bound),
         Target::Max(filter) => Action::SetMax(filter, bound),
         Target::ItemLevel => Action::SetItemLevel(whole(bound)),
         Target::Quality => Action::SetQuality(whole(bound)),
+        Target::RuneSockets => Action::SetRuneSockets(whole(bound)),
     }
 }
 
@@ -465,7 +482,7 @@ impl Fields {
             _ => false,
         };
         let step = |value: f64| {
-            if target.of_chip() { (value + f64::from(notches)).clamp(0.0, f64::from(target.most())) } else { stepped_by(value, notches, fine) }
+            if target.of_chip() { (value + f64::from(notches)).clamp(f64::from(target.least()), f64::from(target.most())) } else { stepped_by(value, notches, fine) }
         };
         // From nothing, and from what is no number: a minimum, upward.
         let fresh = || (target.bound() != Some(Bound::Max) && notches > 0).then(|| step(0.0));
@@ -486,7 +503,7 @@ impl Fields {
             }
             (_, Target::Min(filter)) => Some(Action::StepMin(filter, notches)),
             (_, Target::Max(filter)) => Some(Action::StepMax(filter, notches)),
-            (bound, Target::ItemLevel | Target::Quality) => Some(set(target, Some(step(bound?)))),
+            (bound, Target::ItemLevel | Target::Quality | Target::RuneSockets) => Some(set(target, Some(step(bound?)))),
         }
     }
 

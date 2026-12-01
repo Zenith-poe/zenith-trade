@@ -20,8 +20,8 @@ use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow};
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
-use windows::core::w;
 
+use zenith_core::Game;
 use zenith_core::matching::Slack;
 use crate::config::{Config, League};
 use crate::hotkeys::{Combo, QUIT};
@@ -133,7 +133,7 @@ pub fn open() {
         let from = std::thread::current().name().unwrap_or("?").to_owned();
         log!("settings: open asked from the {from} thread (root logic passes so far {})", crate::LOGIC_PASSES.load(SeqCst));
         if state.is_none() {
-            let game = unsafe { FindWindowW(None, w!("Path of Exile")) }.unwrap_or_default();
+            let game = crate::copy::find_game_window().unwrap_or_default();
             let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
             GAME.store(if !game.0.is_null() && game == front { game.0 as isize } else { 0 }, SeqCst);
             let (size, position) = placement();
@@ -227,7 +227,7 @@ fn describe_window() {
             GetWindowLongW(hwnd, GWL_EXSTYLE),
             GetForegroundWindow().0 as isize
         );
-        if let Ok(game) = FindWindowW(None, w!("Path of Exile")) {
+        if let Some(game) = crate::copy::find_game_window() {
             let mut above = false;
             let mut at = GetWindow(game, windows::Win32::UI::WindowsAndMessaging::GW_HWNDPREV).ok();
             while let Some(window) = at {
@@ -254,7 +254,7 @@ fn describe_window() {
 /// game, or of the screen when there is no game window.
 fn placement() -> ([f32; 2], [f32; 2]) {
     unsafe {
-        let game = FindWindowW(None, w!("Path of Exile")).unwrap_or_default();
+        let game = crate::copy::find_game_window().unwrap_or_default();
         let monitor = MonitorFromWindow(game, MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let dpi = if game.0.is_null() { GetDpiForSystem() } else { GetDpiForWindow(game) };
@@ -375,6 +375,8 @@ struct Window {
     config: Config,
     /// What is typed in the league field.
     league: String,
+    /// The same for PoE 2.
+    league_poe2: String,
     data: Task,
     prices: Task,
     shot: Option<String>,
@@ -405,7 +407,8 @@ impl Window {
             draft.searches.push(DraftSearch { name: "Ignite".into(), text: "\"!ents$|ur$|ced f\"".into(), keys: None });
         }
         let league = config.league.map(|l| l.as_str().to_owned()).unwrap_or_default();
-        Self { draft, capturing: None, config, league, data: Task::new(), prices: Task::new(), page: Page::ALL[LAST_PAGE.load(SeqCst) as usize % Page::ALL.len()], mods: Mods::load(shot.is_some()), mod_search: String::new(), add_text: String::new(), add_tag: MapTag::Danger, shot, close: false, content: 0.0, chrome: 0.0, height: 0.0 }
+        let league_poe2 = config.league_poe2.map(|l| l.as_str().to_owned()).unwrap_or_default();
+        Self { draft, capturing: None, config, league, league_poe2, data: Task::new(), prices: Task::new(), page: Page::ALL[LAST_PAGE.load(SeqCst) as usize % Page::ALL.len()], mods: Mods::load(shot.is_some()), mod_search: String::new(), add_text: String::new(), add_tag: MapTag::Danger, shot, close: false, content: 0.0, chrome: 0.0, height: 0.0 }
     }
 
     /// Keeps `config`: the panel takes the new look on its next frame, the file is written.
@@ -465,16 +468,18 @@ impl Window {
         }
     }
 
-    fn league(&mut self, ui: &mut egui::Ui) {
-        let field = ui.add(field(&mut self.league, 220.0, "Current league", look::palette().star));
+    fn league(&mut self, ui: &mut egui::Ui, game: Game) {
+        let text = if game == Game::Poe1 { &mut self.league } else { &mut self.league_poe2 };
+        let field = ui.add(field(text, 220.0, "Current league", look::palette().star));
         if field.lost_focus() {
-            let league = League::new(&self.league);
-            self.league = league.map(|l| l.as_str().to_owned()).unwrap_or_default();
-            if league != self.config.league {
-                self.config.league = league;
+            let league = League::new(text);
+            *text = league.map(|l| l.as_str().to_owned()).unwrap_or_default();
+            let slot = if game == Game::Poe1 { &mut self.config.league } else { &mut self.config.league_poe2 };
+            if league != *slot {
+                *slot = league;
                 self.apply();
                 if let Some(jobs) = crate::JOBS.get() {
-                    let _ = jobs.send(crate::worker::Job::League(league.map(|l| l.as_str().to_owned())));
+                    let _ = jobs.send(crate::worker::Job::League(game, league.map(|l| l.as_str().to_owned())));
                 }
             }
         }
@@ -706,7 +711,8 @@ impl Window {
         Self::section(ui, self.page.name());
         match self.page {
             Page::General => {
-                Self::row(ui, "League", &mut |ui| self.league(ui));
+                Self::row(ui, "League", &mut |ui| self.league(ui, Game::Poe1));
+                Self::row(ui, "League (PoE 2)", &mut |ui| self.league(ui, Game::Poe2));
                 Self::row(ui, "Default minimum", &mut |ui| self.default_min(ui));
                 Self::row(ui, "Stash scroll", &mut |ui| {
                     let mut on = self.config.stash_scroll;
@@ -726,10 +732,16 @@ impl Window {
                 });
                 let ctx = ui.ctx().clone();
                 let league = self.config.league.map(|l| l.as_str().to_owned());
+                let league_poe2 = self.config.league_poe2.map(|l| l.as_str().to_owned());
                 Self::row(ui, "Game data", &mut |ui| {
                     let busy = self.data.busy.load(SeqCst);
                     if ui.add_enabled(!busy, egui::Button::new(label("Update game data"))).clicked() {
-                        self.data.start(&ctx, crate::worker::update_data);
+                        // PoE 2's pack is rebuilt too once it exists: a new patch adds mods.
+                        self.data.start(&ctx, || {
+                            let first = crate::worker::update_data(Game::Poe1);
+                            let second = if crate::worker::pack_path_for(Game::Poe2).exists() { crate::worker::update_data(Game::Poe2) } else { 0 };
+                            first.max(second)
+                        });
                     }
                     ui.label(hint(self.data.said.lock().unwrap().as_str()));
                 });
@@ -737,7 +749,13 @@ impl Window {
                     let busy = self.prices.busy.load(SeqCst);
                     if ui.add_enabled(!busy, egui::Button::new(label("Update prices"))).clicked() {
                         let league = league.clone().or_else(crate::worker::league_override);
-                        self.prices.start(&ctx, move || crate::worker::update_prices(league));
+                        let league_poe2 = league_poe2.clone().or_else(crate::worker::league_override_poe2);
+                        self.prices.start(&ctx, move || {
+                            let first = crate::worker::update_prices(Game::Poe1, league);
+                            // PoE 2's list only when its league is known: no request for a player who never plays it.
+                            let second = league_poe2.map_or(0, |league| crate::worker::update_prices(Game::Poe2, Some(league)));
+                            first.max(second)
+                        });
                     }
                     ui.label(hint(self.prices.said.lock().unwrap().as_str()));
                 });
@@ -1039,19 +1057,19 @@ impl Window {
         if drag.drag_started() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
-        let orb = egui::Rect::from_min_size(egui::pos2(bar.left(), bar.center().y - 11.0), Vec2::splat(22.0));
+        let mark = egui::Rect::from_min_size(egui::pos2(bar.left(), bar.center().y - 11.0), Vec2::splat(22.0));
         // Loaded once, kept in the context's memory (outside its lock while the texture is made).
-        let slot = egui::Id::NULL.with("divine-orb");
-        let mut orb_texture = ui.ctx().data(|data| data.get_temp::<egui::TextureHandle>(slot));
-        if orb_texture.is_none()
-            && let Ok(image) = crate::panel::icons::decode(include_bytes!("../assets/divine-source.png"))
+        let slot = egui::Id::NULL.with("app-icon");
+        let mut icon_texture = ui.ctx().data(|data| data.get_temp::<egui::TextureHandle>(slot));
+        if icon_texture.is_none()
+            && let Ok(image) = crate::panel::icons::decode(include_bytes!("../assets/icon-source.png"))
         {
-            let texture = ui.ctx().load_texture("divine-orb", image, egui::TextureOptions::LINEAR);
+            let texture = ui.ctx().load_texture("app-icon", image, egui::TextureOptions::LINEAR);
             ui.ctx().data_mut(|data| data.insert_temp(slot, texture.clone()));
-            orb_texture = Some(texture);
+            icon_texture = Some(texture);
         }
-        if let Some(texture) = orb_texture {
-            ui.painter().image(texture.id(), orb, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        if let Some(texture) = icon_texture {
+            ui.painter().image(texture.id(), mark, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         }
         let galley = ui.painter().layout_job(t("Settings", 22.0, 700.0, p.star));
         let at = egui::pos2(bar.left() + 30.0, (bar.center().y - galley.size().y / 2.0).round());

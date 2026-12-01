@@ -12,6 +12,37 @@ pub fn is_pseudo(id: &str) -> bool {
     id.starts_with("pseudo.")
 }
 
+/// The trade stats of the number of unrevealed desecrated modifiers, by kind.
+const UNREVEALED_PREFIX: &str = "pseudo.pseudo_number_of_unrevealed_prefix_mods";
+const UNREVEALED_SUFFIX: &str = "pseudo.pseudo_number_of_unrevealed_suffix_mods";
+
+/// Whether a mod is a desecrated slot the item has not revealed yet: the game writes it as the
+/// lone line `Desecrated Prefix` or `Desecrated Suffix`.
+pub fn is_unrevealed(m: &Mod) -> bool {
+    matches!(m.lines.as_slice(), [line] if matches!(line.template.as_str(), "Desecrated Prefix" | "Desecrated Suffix"))
+}
+
+/// One total per kind of unrevealed desecrated slot, in the order prefix, suffix: asked as at
+/// least that many. `on` is whether the search starts with them.
+pub fn unrevealed(mods: &[Mod], on: bool) -> Vec<Pseudo> {
+    let mut out = Vec::new();
+    for (word, id) in [("Prefix", UNREVEALED_PREFIX), ("Suffix", UNREVEALED_SUFFIX)] {
+        let covers: Vec<usize> = mods
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| is_unrevealed(m) && m.lines[0].template.ends_with(word))
+            .map(|(index, _)| index)
+            .collect();
+        if covers.is_empty() {
+            continue;
+        }
+        let count = covers.len();
+        let label = if count == 1 { format!("1 Unrevealed {word}") } else { format!("{count} Unrevealed {word}es") };
+        out.push(Pseudo { id: id.to_owned(), label, value: count as f64, range: None, on, covers });
+    }
+    out
+}
+
 /// A stat of the item a line can feed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
@@ -87,7 +118,7 @@ pub struct Pseudo {
 /// needs its stat in the `pseudo` group of `stats`.
 ///
 /// Only single-line mods count (implicits, enchants, crafted and fractured ones too), and not
-/// unique mods. Every resistance or attribute a
+/// unique mods or runes. Every resistance or attribute a
 /// line gives counts once (`+10% to all Elemental Resistances` is 30% of total resistance, `+14% to Fire and Cold
 /// Resistances` is 28%). The
 /// totals:
@@ -107,7 +138,7 @@ pub fn pseudo_totals(mods: &[Mod], local: Local, stats: &Stats) -> Vec<Pseudo> {
     let sources: Vec<Source> = mods
         .iter()
         .enumerate()
-        .filter(|(_, m)| !matches!(m.kind, ModKind::Unique))
+        .filter(|(_, m)| !matches!(m.kind, ModKind::Unique | ModKind::Rune))
         .filter_map(|(index, m)| {
             let [line] = m.lines.as_slice() else { return None };
             let parts = parts_of(&line.template);

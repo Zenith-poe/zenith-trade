@@ -10,5 +10,5 @@ pub use exchange::{Bulk, Offer, Row};
 pub use limits::{Limiter, Rule, parse_rules};
 pub use query::{
     Currency, GearSearch, INFLUENCE_FILTERS, Listed, SearchOptions, Stat, Status, add_armour_filters, add_quality, add_weapon_filters, gear_request, gem_request, jewellery_quality_max,
-    regroup_stats, unique_request,
+    regroup_stats, unique_request, unknown_stat, without_stat,
 };
