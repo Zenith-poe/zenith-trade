@@ -1,13 +1,11 @@
 ## What's new
 
-- **Path of Exile 2.** The same keys and the same panel now work in Path of Exile 2. Zenith Trade sees which game is in front and uses its trade site, league and poe.ninja prices, in exalted.
-  - Rare gear, jewels, uniques, waystones and stackables (currency, runes, soul cores, omens).
-  - Rune and desecrated modifiers are marked. Unrevealed desecrated slots become a filter.
-  - Rune sockets are a chip like links, with a number you can change.
-  - Click the exchange rate to see it in divine or in chaos.
-- A new application icon, with a light outline in the system tray.
-- Eldritch invitations list their cheapest trade listings.
-- If the trade site changes its answers, Zenith Trade skips an unknown filter, tells you to update, and keeps the last league it knew.
+Ready for Path of Exile 2 1.0 and the Conquerors of Wraeclast league.
+
+- **Traps** are priced, and **tower shields, crest shields and targes** are searched as shields.
+- **New league:** Zenith Trade finds it by itself, even if it was already open when the league started. It checks the league again every hour.
+- **New items and mods:** the PoE 2 game data is renewed when the league changes and once a day. It is also renewed when an item has a base or a mod Zenith Trade does not know yet, at most every 10 minutes.
+- Hardcore leagues are never picked by default.
 
 ## Install
 

@@ -1043,7 +1043,7 @@ pub fn pick_league_poe2(body: &str) -> Option<String> {
         .as_array()?
         .iter()
         .filter_map(|league| league.get("id")?.as_str())
-        .find(|id| !matches!(*id, "Standard" | "Hardcore") && !id.starts_with("HC ") && !id.contains("SSF"))
+        .find(|id| !matches!(*id, "Standard" | "Hardcore") && !id.starts_with("HC ") && !id.starts_with("Hardcore ") && !id.contains("SSF"))
         .map(str::to_owned)
 }
 

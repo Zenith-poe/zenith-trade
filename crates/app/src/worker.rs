@@ -9,6 +9,7 @@
 //! The data pack is read here too, on this thread, and built here when a piece of gear is
 //! checked and there is none; `--update-data` (through `update_data`) builds it on demand.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -33,6 +34,24 @@ const FETCHES: usize = 2;
 
 /// Upper bound on the whole exchange for the league list.
 const LEAGUES_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The league the site named is asked for again after this long: the tray icon stays for days,
+/// and a league may start meanwhile.
+const LEAGUE_AGE: Duration = Duration::from_secs(60 * 60);
+
+/// The same when the last answer named no league, and the last known one stands in.
+const LEAGUE_RETRY: Duration = Duration::from_secs(60);
+
+/// PoE 2's pack is built again after this long: its site rewords mods and adds bases with every
+/// patch, league or not.
+const PACK_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// No other attempt to renew a pack this soon after a failed one.
+const PACK_RETRY: Duration = Duration::from_secs(10 * 60);
+
+/// PoE 2's pack is built again for a piece of gear whose base or mods it does not know, when it
+/// is at least this old: the site keeps adding them for hours after a patch.
+const UNKNOWN_GAP: Duration = Duration::from_secs(10 * 60);
 
 /// Names the league to search in, whatever the league list says.
 const LEAGUE_VARIABLE: &str = "ZENITH_LEAGUE";
@@ -303,13 +322,25 @@ pub struct Checker {
     client: Client,
     base_url: String,
     league: Option<String>,
+    /// Whether `league` is the player's choice: the site is then never asked for one.
+    pinned: bool,
+    /// When the site was last asked for the league, and whether it named one.
+    league_asked: Option<(Instant, bool)>,
     /// Where the last league the site named is remembered, for when the list cannot be loaded.
     league_file: Option<PathBuf>,
+    /// The site named another league than the one of `league_file`, or the first one: a patch may
+    /// have come, and a pack already there is built again before the next piece of gear is searched.
+    league_changed: bool,
     pack: PackSlot,
     /// Where the pack is kept. Without a file no pack is ever read or built.
     pack_file: Option<PathBuf>,
     /// When the pack file was written, as of the last time it was read or saved.
     pack_written: Option<SystemTime>,
+    /// When renewing the pack last failed.
+    pack_failed: Option<Instant>,
+    /// Bases and mods still unknown right after a pack was built: the site does not list them,
+    /// and they are no reason to build it again.
+    settled: HashSet<String>,
     budget: BudgetSlot,
     prices: Prices,
     /// What the price list says of the item being checked, for the estimates of its search.
@@ -329,11 +360,16 @@ impl Checker {
             warmed: false,
             client: Client::for_game(base_url, game),
             base_url: base_url.to_owned(),
+            pinned: league.is_some(),
             league,
+            league_asked: None,
             league_file: None,
+            league_changed: false,
             pack: PackSlot::default(),
             pack_file: None,
             pack_written: None,
+            pack_failed: None,
+            settled: HashSet::new(),
             budget: Arc::new(Mutex::new(Forecast::fresh(Instant::now()))),
             prices: Prices::default(),
             quote: None,
@@ -527,6 +563,7 @@ impl Checker {
     /// Switches to another league (`None`: the current trade league) and loads its prices.
     pub fn set_league(&mut self, league: Option<String>) {
         self.warmed = true;
+        self.pinned = league.is_some();
         self.league = league;
         self.load_league();
         self.load_prices();
@@ -561,21 +598,40 @@ impl Checker {
         }
     }
 
-    /// One request for the league list, unless the league is known already.
+    /// Whether the league is to be asked for: it is not known, or was asked for long ago.
+    fn league_due(&self) -> bool {
+        if self.league.is_none() {
+            return true;
+        }
+        !self.pinned && self.league_asked.is_none_or(|(at, named)| at.elapsed() >= if named { LEAGUE_AGE } else { LEAGUE_RETRY })
+    }
+
+    /// One request for the league list, unless the league is the player's choice or was asked for
+    /// lately. When the site names none, the league already known stays.
     pub fn load_league(&mut self) {
-        if self.league.is_some() {
+        if !self.league_due() {
             return;
         }
-        match fetch_league_for(self.game, &self.base_url) {
+        let answer = fetch_league_for(self.game, &self.base_url);
+        self.league_asked = Some((Instant::now(), answer.is_ok()));
+        match answer {
             Ok(league) => {
                 log!("league: {league}");
                 if let Some(path) = &self.league_file {
+                    let before = std::fs::read_to_string(path).ok().map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
+                    if before.as_ref() != Some(&league) {
+                        log!("league: the last one was {}", before.as_deref().unwrap_or("not known"));
+                        self.league_changed = true;
+                    }
                     let _ = std::fs::write(path, &league);
                 }
                 self.league = Some(league);
             }
             Err(reason) => {
                 log!("could not load the league list: {reason}");
+                if self.league.is_some() {
+                    return;
+                }
                 let last = self.league_file.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
                 let last = last.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
                 if let Some(last) = last {
@@ -608,6 +664,43 @@ impl Checker {
         }
     }
 
+    /// Whether the pack there is may miss mods or bases of the game: the league changed, or it is
+    /// PoE 2's and a day old. Not right after a failed attempt.
+    #[cfg(test)]
+    fn pack_due(&self) -> bool {
+        self.pack_due_for(&[])
+    }
+
+    /// [`Self::pack_due`], or PoE 2's pack is not new and does not know `unknown`, the bases and
+    /// mods of the item checked, unless a pack built since they were first met did not either.
+    fn pack_due_for(&self, unknown: &[String]) -> bool {
+        let age = self.pack_written.and_then(|at| at.elapsed().ok());
+        let poe2_older = |than| self.game == Game::Poe2 && age.is_some_and(|age| age >= than);
+        let new_to_it = unknown.iter().any(|what| !self.settled.contains(what));
+        let waiting = self.pack_failed.is_some_and(|at| at.elapsed() < PACK_RETRY);
+        self.pack_file.is_some()
+            && self.pack().is_some()
+            && (self.league_changed || poe2_older(PACK_AGE) || (new_to_it && poe2_older(UNKNOWN_GAP)))
+            && !waiting
+    }
+
+    /// What of the piece of gear in `view` the pack does not know: its base, then each mod no
+    /// stat matched. Nothing for what is not searched by category and base.
+    fn unknown_to_pack(&self, view: &View) -> Vec<String> {
+        let (Some(check), Some(pack)) = (view.check(), self.pack()) else {
+            return Vec::new();
+        };
+        let (Plan::Gear { category, base } | Plan::Exact { category, base }) = &check.plan else {
+            return Vec::new();
+        };
+        if category.is_empty() || category.starts_with("map") {
+            return Vec::new();
+        }
+        let known = |name: &str| pack.bases.values().flatten().any(|known| known == name);
+        let base = base.as_deref().filter(|base| known(base)).is_none().then(|| check.item.base.clone());
+        base.into_iter().chain(check.rows.iter().filter(|row| row.unmatched).map(|row| row.lines.join("\n"))).collect()
+    }
+
     /// Builds the pack from the site's lists and saves it. Says whether there is one now.
     fn update_pack(&mut self) -> bool {
         let Some(path) = self.pack_file.clone() else {
@@ -618,10 +711,13 @@ impl Checker {
                 log!("game data: built {}, saved in {}", pack.built, path.display());
                 self.pack_written = written(&path);
                 self.set_pack(pack);
+                self.league_changed = false;
+                self.pack_failed = None;
                 true
             }
             Err(reason) => {
                 log!("game data: could not be built: {reason}");
+                self.pack_failed = Some(Instant::now());
                 false
             }
         }
@@ -713,6 +809,30 @@ impl Checker {
                 self.search(&request, alive, &mut |outcome| emit(Step::Found(outcome)));
             }
             return;
+        }
+
+        // A patch changes the mods and the bases, so the pack is built again before the first
+        // piece of gear after it is searched, and for one it does not know. When that fails, the
+        // one there is still serves.
+        if view.check().and_then(check::request).is_some() && self.pack().is_some() && alive() {
+            self.load_league();
+            let unknown = self.unknown_to_pack(&view);
+            if self.pack_due_for(&unknown) {
+                if !unknown.is_empty() {
+                    log!("game data: {} unknown to it: {}", unknown.len(), unknown.join(" | "));
+                }
+                let mut waiting = view.clone();
+                if let View::Item(check) = &mut waiting {
+                    check.result.note = Some(state::LOADING_DATA.into());
+                }
+                emit(Step::Read(waiting));
+                if self.update_pack() {
+                    view = self.read_view(text, pins, way);
+                    let still = self.unknown_to_pack(&view);
+                    self.settled.extend(still);
+                }
+                emit(Step::Read(view.clone()));
+            }
         }
 
         if view.check().is_some_and(|check| check.plan == Plan::NeedsData) {

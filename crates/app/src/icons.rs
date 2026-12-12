@@ -118,14 +118,14 @@ pub fn unique_type_for(game: Game, class: &str) -> Option<&'static str> {
     }
     Some(match class {
         "Rings" | "Amulets" | "Belts" => "UniqueAccessories",
-        "Helmets" | "Body Armours" | "Gloves" | "Boots" | "Shields" | "Quivers" | "Foci" | "Bucklers" => "UniqueArmours",
+        "Helmets" | "Body Armours" | "Gloves" | "Boots" | "Shields" | "Tower Shields" | "Crest Shields" | "Targes" | "Quivers" | "Foci" | "Bucklers" => "UniqueArmours",
         "Jewels" => "UniqueJewels",
         "Life Flasks" | "Mana Flasks" => "UniqueFlasks",
         "Charms" => "UniqueCharms",
         "Tablet" | "Tablets" => "UniqueTablets",
         "Relics" => "UniqueSanctumRelics",
         "Bows" | "Claws" | "Daggers" | "Wands" | "Sceptres" | "Staves" | "Quarterstaves" | "Spears" | "Crossbows" | "Flails" | "Talismans" | "One Hand Swords"
-        | "Two Hand Swords" | "One Hand Axes" | "Two Hand Axes" | "One Hand Maces" | "Two Hand Maces" | "Fishing Rods" => "UniqueWeapons",
+        | "Two Hand Swords" | "One Hand Axes" | "Two Hand Axes" | "One Hand Maces" | "Two Hand Maces" | "Fishing Rods" | "Traps" => "UniqueWeapons",
         _ => return None,
     })
 }
