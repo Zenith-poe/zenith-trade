@@ -13,7 +13,7 @@ Hover an item, press a key, and a small panel next to the item tells you what it
 - **Currency and stackables** priced at once from a cached price list, with the 7-day trend and live bulk offers.
 - **Map mods** (`Alt+D`): tag each map mod good, warning or danger, once, and see them on every map.
 - **Quick menu** (`Shift+Space`): saved stash searches as buttons, map filter, settings.
-- **Chat and stash keys:** `/hideout` and other commands on a key, `Ctrl+wheel` over the inventory to change stash tab, wiki page of the item.
+- **Chat and stash keys:** `/hideout` and other commands on a key, `Ctrl+wheel` to change stash tab without zooming the camera, wiki page of the item.
 - **Choices that stick:** buyout mode, currency, listing age; themes; every key can be changed.
 - **Updates itself** from the releases of this repository.
 

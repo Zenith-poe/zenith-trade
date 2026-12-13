@@ -1,13 +1,13 @@
 //! Changing stash tab with Ctrl and the mouse wheel, over the inventory panel of the game: the
 //! decisions, pure.
 //!
-//! The game changes tab by itself on Ctrl + wheel with the pointer over the stash, the left panel.
-//! Over the inventory, the right panel, while the stash is open, it does not: there a notch of
-//! the wheel with Ctrl held is turned into one arrow key, the game's own key for the next or the
-//! previous tab, and the wheel itself is not given to the game. Everywhere else, the stash
-//! included, the wheel is left alone: Ctrl + wheel zooms the game world as ever. One key at most
-//! for one turn of the wheel, and none unless the game is the foreground window: see `claims` and
-//! `wheel_action`.
+//! The game changes tab by itself on Ctrl + wheel with the pointer over the stash, the left panel,
+//! and zooms the world everywhere else, the inventory included. So with Ctrl held the wheel is
+//! never given to the game: over either side panel a notch is turned into one arrow key, the
+//! game's own key for the next or the previous tab, and over the world it is nothing, since a
+//! zoom on Ctrl + wheel is only ever a missed tab change (the wheel alone still zooms). One key at
+//! most for one turn of the wheel, and none unless the game is the foreground window: see
+//! `claims` and `wheel_action`.
 //!
 //! Nothing here reads the mouse, the keyboard or a window, and nothing here sends anything: the
 //! mouse hook asks `claims`, hands the turns of the wheel to a thread of `main`, which asks these
@@ -38,29 +38,44 @@ pub const NOTCH: i32 = 120;
 /// height has no panel. The left panel, the stash, is not here: the game changes its tab by
 /// itself there.
 pub fn in_inventory_area(point: POINT, client: RECT) -> bool {
-    let height = client.bottom - client.top;
-    if height <= 0 {
-        return false;
-    }
-    let width = (f64::from(height) * 986.0 / 1600.0).round() as i32;
+    let (x, right, width) = across(point, client);
+    in_client(point, client) && (right - width..right).contains(&x)
+}
+
+/// Whether `point` is over either side panel of the game, the stash on the left or the inventory
+/// on the right, each as wide as [`in_inventory_area`] says.
+pub fn in_side_panel(point: POINT, client: RECT) -> bool {
+    let (x, _, width) = across(point, client);
+    in_inventory_area(point, client) || (in_client(point, client) && (0..width).contains(&x))
+}
+
+/// Whether `point` is over the client area of the game: the far edges are outside, and a
+/// rectangle without a height has no inside.
+pub fn in_client(point: POINT, client: RECT) -> bool {
     let (x, y) = (point.x - client.left, point.y - client.top);
-    let right = client.right - client.left;
-    (right - width..right).contains(&x) && (0..height).contains(&y)
+    client.bottom > client.top && (0..client.right - client.left).contains(&x) && (0..client.bottom - client.top).contains(&y)
+}
+
+/// Where `point` is across the client area, how wide that is and how wide a side panel is.
+fn across(point: POINT, client: RECT) -> (i32, i32, i32) {
+    let height = (client.bottom - client.top).max(0);
+    let width = (f64::from(height) * 986.0 / 1600.0).round() as i32;
+    (point.x - client.left, client.right - client.left, width)
 }
 
 /// Whether the wheel is ours to take: Ctrl is held, the game is the foreground window, the
-/// pointer is over the inventory panel and not over this program's own panel (where the wheel steps
-/// a number field). When it is, the wheel is turned into keys and not given to the game; when it
-/// is not, it goes on to whatever is under the pointer, untouched.
-pub fn claims(ctrl: bool, game_foreground: bool, over_panel: bool, in_inventory: bool) -> bool {
-    ctrl && game_foreground && !over_panel && in_inventory
+/// pointer is over its client area and not over this program's own panel (where the wheel steps
+/// a number field). When it is, the wheel is not given to the game, and over a side panel it is
+/// turned into keys; when it is not, it goes on to whatever is under the pointer, untouched.
+pub fn claims(ctrl: bool, game_foreground: bool, over_panel: bool, in_game: bool) -> bool {
+    ctrl && game_foreground && !over_panel && in_game
 }
 
 /// The key a turn of the wheel is, if it is one: the wheel turned toward the player (`delta`
 /// below zero, as Windows counts it) is the next tab, away from the player the previous one.
-/// Nothing unless `claims`.
-pub fn wheel_action(delta: i32, ctrl: bool, game_foreground: bool, over_panel: bool, in_inventory: bool) -> Option<Key> {
-    if !claims(ctrl, game_foreground, over_panel, in_inventory) {
+/// Nothing unless it is claimed over a side panel, `on_side`.
+pub fn wheel_action(delta: i32, ctrl: bool, game_foreground: bool, over_panel: bool, on_side: bool) -> Option<Key> {
+    if !claims(ctrl, game_foreground, over_panel, on_side) {
         return None;
     }
     match delta.signum() {
@@ -84,8 +99,8 @@ impl Wheel {
     /// report, whatever it says the wheel turned (the part of a notch left over is kept, a second
     /// notch in the same report is not). A report that is no key for `wheel_action`, or that
     /// turns the other way, starts the count again.
-    pub fn turn(&mut self, delta: i32, ctrl: bool, game_foreground: bool, over_panel: bool, in_inventory: bool) -> Option<Key> {
-        let Some(key) = wheel_action(delta, ctrl, game_foreground, over_panel, in_inventory) else {
+    pub fn turn(&mut self, delta: i32, ctrl: bool, game_foreground: bool, over_panel: bool, on_side: bool) -> Option<Key> {
+        let Some(key) = wheel_action(delta, ctrl, game_foreground, over_panel, on_side) else {
             self.turned = 0;
             return None;
         };

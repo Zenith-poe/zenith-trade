@@ -268,6 +268,9 @@ struct Prices {
     written: Option<SystemTime>,
     /// When the last fetch failed: no other before `quote::BACKOFF_S` has passed.
     failed: Option<Instant>,
+    /// A fetch going on in the background, so that no search waits for it: the second game's
+    /// list is 22 requests a second apart.
+    pending: Option<std::thread::JoinHandle<Result<PriceList, String>>>,
 }
 
 /// Fetches the list of `league` from `source`, parses it and saves it in `path`. A list that
@@ -415,6 +418,10 @@ impl Checker {
             };
         }
         let path = self.price_path(&league);
+        // A fetch done in the background: its list, or the failure that holds off the next one.
+        if self.prices.pending.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
+            self.take_fetched(&league);
+        }
         let now = written(&path);
         if now.is_none() || now == self.prices.written {
             return;
@@ -437,9 +444,19 @@ impl Checker {
     }
 
     /// Fetches the list when there is none or it is older than 30 minutes, and not within five
-    /// minutes of a failed attempt; `force` skips both. One request at a time, since the worker
-    /// is one thread. Says whether there is a newer list.
+    /// minutes of a failed attempt; `force` skips both. One fetch at a time. Waits for it, and
+    /// for one already going on, and says whether there is a newer list.
     fn refresh_prices(&mut self, force: bool) -> bool {
+        self.fetch_prices_then(force, true)
+    }
+
+    /// The same without waiting: the fetch goes on in the background and its list is taken in
+    /// by the next check (`load_prices`). Never a second fetch while one is going on.
+    fn refresh_prices_later(&mut self) {
+        self.fetch_prices_then(false, false);
+    }
+
+    fn fetch_prices_then(&mut self, force: bool, wait: bool) -> bool {
         let Some(source) = self.prices.source.clone() else {
             return false;
         };
@@ -448,17 +465,43 @@ impl Checker {
         let Some(league) = self.league.clone() else {
             return false;
         };
+        if self.prices.pending.is_some() {
+            return wait && self.take_fetched(&league);
+        }
         if !force && !self.prices_due() {
             return false;
         }
-        let path = self.price_path(&league);
-        match fetch_prices(self.game, &source, &league, &path) {
-            Ok(list) => {
+        let (game, path, of) = (self.game, self.price_path(&league), league.clone());
+        let started = std::thread::Builder::new()
+            .name("prices".into())
+            .spawn(move || fetch_prices(game, &source, &of, &path));
+        match started {
+            Ok(handle) => self.prices.pending = Some(handle),
+            Err(error) => {
+                log!("prices: the fetch did not start: {error}");
+                return false;
+            }
+        }
+        wait && self.take_fetched(&league)
+    }
+
+    /// Waits for the fetch going on, if any, and takes in what it brought: a list of `league`,
+    /// or the failure that holds off the next attempt. Says whether there is a newer list.
+    fn take_fetched(&mut self, league: &str) -> bool {
+        let Some(handle) = self.prices.pending.take() else {
+            return false;
+        };
+        match handle.join().unwrap_or_else(|_| Err("the fetch stopped".into())) {
+            Ok(list) if list.league == league => {
                 log!("prices: {} prices for {league}", list.len());
-                self.prices.written = written(&path);
+                self.prices.written = written(&self.price_path(league));
                 self.prices.list = Some(list);
                 self.prices.failed = None;
                 true
+            }
+            Ok(list) => {
+                log!("prices: the list of {} came after the league changed", list.league);
+                false
             }
             Err(reason) => {
                 log!("prices: could not be fetched: {reason}");
@@ -567,7 +610,7 @@ impl Checker {
         self.league = league;
         self.load_league();
         self.load_prices();
-        self.refresh_prices(false);
+        self.refresh_prices_later();
     }
 
     /// What the worker does at start. The pack and price files already on disk are read. PoE 1
@@ -865,9 +908,10 @@ impl Checker {
         // relaxed behind the player's back (a mod they ticked would then go missing from the
         // listings); "Any N" is theirs to choose.
         self.search(&request, alive, &mut |outcome| emit(Step::Found(outcome)));
-        // The next check starts from a fresh list.
+        // The next check starts from a fresh list, fetched meanwhile: a search asked for in the
+        // panel does not wait for it.
         if alive() {
-            self.refresh_prices(false);
+            self.refresh_prices_later();
         }
     }
 

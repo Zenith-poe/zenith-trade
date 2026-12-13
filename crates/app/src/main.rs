@@ -23,12 +23,12 @@
 //!   zenith --no-trim            keep the working set when the panel hides (it is emptied by default)
 //!   zenith --no-stash-scroll    leave the wheel alone: see below
 //!
-//! With Ctrl held and the pointer over the inventory panel of the game (the right of its window,
-//! as wide as the window is tall makes it), a notch of the mouse wheel changes stash tab: toward
-//! you the next tab, away from you the previous one. One arrow key is sent to the game for one
-//! notch and the wheel is not given to the game. Over the stash (the left panel) the game does
-//! that by itself, and over the world Ctrl + wheel zooms: there the wheel is never touched. Only
-//! while the game is the foreground window. It is on unless `--no-stash-scroll` is given or the
+//! With Ctrl held and the pointer over either side panel of the game (the stash on the left, the
+//! inventory on the right, each as wide as the window is tall makes it), a notch of the mouse
+//! wheel changes stash tab: toward you the next tab, away from you the previous one. One arrow
+//! key is sent to the game for one notch and the wheel is not given to the game. Over the world
+//! between them Ctrl + wheel is swallowed, so that it never zooms (the wheel alone still does).
+//! Only while the game is the foreground window. It is on unless `--no-stash-scroll` is given or the
 //! settings file says `"stash_scroll": false`.
 //!
 //! The keys are the game's only: they are registered while the game is the foreground window
@@ -686,7 +686,7 @@ fn over_panel(pt: POINT) -> bool {
 }
 
 /// Hook thread: whether a turn of the wheel at `pt` is the stash scroll's: Ctrl held, the game in
-/// front, the pointer over its inventory panel and not over our own. Cheap reads only, no waiting.
+/// front, the pointer over its window and not over our own. Cheap reads only, no waiting.
 fn wheel_is_ours(pt: POINT) -> bool {
     if !STASH_SCROLL.load(SeqCst) || !copy::ctrl_is_held() {
         return false;
@@ -694,7 +694,7 @@ fn wheel_is_ours(pt: POINT) -> bool {
     let Some(client) = copy::game_window().and_then(client_rect) else {
         return false;
     };
-    stash::claims(true, true, over_panel(pt), stash::in_inventory_area(pt, client))
+    stash::claims(true, true, over_panel(pt), stash::in_client(pt, client))
 }
 
 /// Stash thread: the wheel turned by `delta` at `at`, as the hook reported it at `reported` on
@@ -714,8 +714,8 @@ fn on_wheel_turned(wheel: &mut stash::Wheel, delta: i32, at: (i32, i32), reporte
     let ctrl = copy::ctrl_is_held();
     let client = if ctrl { copy::game_window().and_then(client_rect) } else { None };
     // A game whose client area cannot be read is as good as not there.
-    let (on_panel, on_stash) = client.map_or((false, false), |client| (over_panel(pt), stash::in_inventory_area(pt, client)));
-    let Some(key) = wheel.turn(delta, ctrl, client.is_some(), on_panel, on_stash) else {
+    let (on_panel, on_side) = client.map_or((false, false), |client| (over_panel(pt), stash::in_side_panel(pt, client)));
+    let Some(key) = wheel.turn(delta, ctrl, client.is_some(), on_panel, on_side) else {
         return;
     };
     match copy::press_stash_key(key) {
@@ -961,8 +961,10 @@ fn show_placed(t0: Instant, view: View, at_top: bool) {
     *MENU.lock().unwrap() = None;
     *SLIDER.lock().unwrap() = None;
     RETURN_TO.store(0, SeqCst);
-    // A card's room from the last show is no more: the window is placed anew at its size.
-    if let Some(widened) = WIDENED.lock().unwrap().take() {
+    // A card's room from the last show is no more: the window is placed anew at its size. The
+    // lock is let go first: moving the window paints a frame at once, and the frame reads it.
+    let widened = WIDENED.lock().unwrap().take();
+    if let Some(widened) = widened {
         let plate = widened.plate;
         unsafe {
             let _ = SetWindowPos(hwnd, None, plate.left, plate.top, plate.right - plate.left, plate.bottom - plate.top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -2297,7 +2299,7 @@ fn run() -> eframe::Result {
     log!(
         "stash scroll: {}",
         match stash_scroll {
-            Ok(()) => "on: with Ctrl held over the inventory panel of the game, a notch of the wheel is one arrow key, the next or the previous tab",
+            Ok(()) => "on: with Ctrl held over a side panel of the game, a notch of the wheel is one arrow key, the next or the previous tab; over the world it is swallowed",
             Err(stash::Off::Flag) => "off (--no-stash-scroll)",
             Err(stash::Off::Setting) => "off (\"stash_scroll\": false in the settings)",
             Err(stash::Off::FakeItem) => "off (this run shows the fake item and sends nothing to the game)",

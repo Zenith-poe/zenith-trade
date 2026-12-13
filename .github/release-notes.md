@@ -1,11 +1,9 @@
 ## What's new
 
-Ready for Path of Exile 2 1.0 and the Conquerors of Wraeclast league.
-
-- **Traps** are priced, and **tower shields, crest shields and targes** are searched as shields.
-- **New league:** Zenith Trade finds it by itself, even if it was already open when the league started. It checks the league again every hour.
-- **New items and mods:** the PoE 2 game data is renewed when the league changes and once a day. It is also renewed when an item has a base or a mod Zenith Trade does not know yet, at most every 10 minutes.
-- Hardcore leagues are never picked by default.
+- **PoE 2 prices are back.** poe.ninja now gives Conquerors of Wraeclast prices in exalted orbs, and Zenith Trade reads them again. Currency, runes and uniques show their price.
+- **No more freeze** on the price check key after the panel was closed with an item card open.
+- **Faster searches.** Changing mods no longer waits for the price list to download: it is refreshed in the background.
+- **Ctrl + wheel never zooms the camera.** Over the stash or the inventory it changes stash tab, anywhere else it does nothing. The wheel alone still zooms.
 
 ## Install
 

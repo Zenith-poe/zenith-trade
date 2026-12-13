@@ -101,12 +101,30 @@ struct Answer {
 struct Core {
     #[serde(default)]
     rates: Rates,
+    /// The currency the values are in: `divine` in the leagues before 1.0, `exalted` since. None
+    /// is `divine`.
+    primary: Option<String>,
 }
 
+/// How many of each currency one of the primary one is worth.
 #[derive(Deserialize, Default)]
 struct Rates {
-    /// Exalted orbs for one divine orb.
     exalted: Option<f64>,
+    divine: Option<f64>,
+}
+
+impl Core {
+    /// Exalted orbs for one of the primary currency, and for one divine orb.
+    fn exalted_rates(&self) -> (Option<f64>, Option<f64>) {
+        let good = |rate: Option<f64>| rate.filter(|rate| rate.is_finite() && *rate > 0.0);
+        let (exalted, divine) = match self.primary.as_deref().unwrap_or("divine") {
+            "exalted" => (Some(1.0), good(self.rates.divine).map(|divine| 1.0 / divine)),
+            "divine" => (good(self.rates.exalted), Some(1.0)),
+            _ => (good(self.rates.exalted), good(self.rates.divine)),
+        };
+        let exalted = good(exalted);
+        (exalted, exalted.zip(good(divine)).map(|(exalted, divine)| exalted * divine).and_then(|rate| good(Some(rate))))
+    }
 }
 
 #[derive(Deserialize)]
@@ -124,7 +142,7 @@ struct Line {
     name: Option<String>,
     #[serde(rename = "baseType")]
     base_type: Option<String>,
-    /// In divine orbs.
+    /// In the answer's primary currency.
     #[serde(rename = "primaryValue")]
     value: Option<f64>,
     sparkline: Option<Spark>,
@@ -153,9 +171,10 @@ struct Spark {
 }
 
 /// Reads the answers of [`fetch`] into a list for `league`, stamped
-/// `fetched`, with every amount in exalted orbs: a value in divine orbs
-/// times the answer's own rate. `divine` is the exalted orbs for one divine
-/// orb, from the first answer that gives the rate. A line with no name or no
+/// `fetched`, with every amount in exalted orbs: a value in the answer's
+/// primary currency (divine orbs before 1.0, exalted orbs since) times the
+/// answer's own rate. `divine` is the exalted orbs for one divine orb, from
+/// the first answer that gives the rate. A line with no name or no
 /// value above zero is left out. A league with no price gives an empty list.
 pub fn parse(
     parts: &[(String, String)],
@@ -168,19 +187,11 @@ pub fn parse(
             .map_err(|error| ParseError::Format(format!("{kind}: {error}")))?;
         answers.push((kind, answer));
     }
-    let divine = answers
-        .iter()
-        .filter_map(|(_, answer)| answer.core.rates.exalted)
-        .find(|rate| rate.is_finite() && *rate > 0.0);
+    let divine = answers.iter().find_map(|(_, answer)| answer.core.exalted_rates().1);
 
     let mut list = PriceList::new(league, fetched, divine, Base::Exalted);
     for (kind, answer) in answers {
-        let Some(rate) = answer
-            .core
-            .rates
-            .exalted
-            .filter(|rate| rate.is_finite() && *rate > 0.0)
-        else {
+        let Some(rate) = answer.core.exalted_rates().0 else {
             continue;
         };
         let kind: Arc<str> = Arc::from(kind.as_str());
