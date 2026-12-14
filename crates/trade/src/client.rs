@@ -393,6 +393,12 @@ impl Client {
         }
     }
 
+    /// The rules the site last reported for searches, fetches and the exchange, each with its
+    /// state then.
+    pub fn rules(&self) -> [(&'static str, &[crate::limits::Rule]); 3] {
+        [("search", self.search.limiter.rules()), ("fetch", self.fetch.limiter.rules()), ("exchange", self.exchange.limiter.rules())]
+    }
+
     /// The API segment of the game: `trade` or `trade2`.
     fn api(&self) -> &'static str {
         match self.game {

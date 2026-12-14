@@ -77,6 +77,11 @@ impl Limiter {
         self.updated = Some(now);
     }
 
+    /// The rules the site last reported, with their state then.
+    pub fn rules(&self) -> &[Rule] {
+        &self.rules
+    }
+
     /// Records a request sent at `now`.
     pub fn note_request(&mut self, now: Instant) {
         self.sent.push_back(now);

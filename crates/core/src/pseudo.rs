@@ -43,6 +43,25 @@ pub fn unrevealed(mods: &[Mod], on: bool) -> Vec<Pseudo> {
     out
 }
 
+/// The trade stat of the uses a tablet has left.
+const USES_REMAINING: &str = "pseudo.pseudo_number_of_uses_remaining";
+
+/// The uses a tablet has left, as the line `10 uses remaining` of its implicit says: asked as at
+/// least that many, on, as a tablet with fewer uses is worth less.
+pub fn uses_remaining(mods: &[Mod]) -> Option<Pseudo> {
+    mods.iter().enumerate().find_map(|(index, m)| {
+        let line = m.lines.iter().find(|line| is_uses_line(&line.template))?;
+        let value = *line.values.first()?;
+        let label = if value == 1.0 { "1 use remaining".to_owned() } else { format!("{value} uses remaining") };
+        Some(Pseudo { id: USES_REMAINING.to_owned(), label, value, range: None, on: true, covers: vec![index] })
+    })
+}
+
+/// Whether a line of a tablet's implicit is the count of its uses, which its pseudo total tells.
+pub(crate) fn is_uses_line(template: &str) -> bool {
+    matches!(template, "# uses remaining" | "# use remaining")
+}
+
 /// A stat of the item a line can feed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
@@ -87,10 +106,12 @@ fn parts_of(template: &str) -> &'static [Part] {
     }
 }
 
-/// One mod that feeds the totals: the mod, what it feeds, its value and the range it was
-/// rolled in.
+/// One line that feeds the totals: its mod, what it feeds, its value and the range it was
+/// rolled in. `whole` when the line is its mod's only one: only such a mod is covered by a
+/// total, as a hybrid one keeps its other line to search.
 struct Source {
     index: usize,
+    whole: bool,
     parts: &'static [Part],
     value: f64,
     range: Option<(f64, f64)>,
@@ -117,8 +138,9 @@ pub struct Pseudo {
 /// The pseudo totals of a magic or rare item's mods, in the order the panel lists them. Each
 /// needs its stat in the `pseudo` group of `stats`.
 ///
-/// Only single-line mods count (implicits, enchants, crafted and fractured ones too), and not
-/// unique mods or runes. Every resistance or attribute a
+/// Every line of a mod counts (implicits, enchants, crafted and fractured ones too), and not
+/// unique mods or runes; a line of a hybrid mod adds to the total but its mod is not covered,
+/// so its other line stays searched. Every resistance or attribute a
 /// line gives counts once (`+10% to all Elemental Resistances` is 30% of total resistance, `+14% to Fire and Cold
 /// Resistances` is 28%). The
 /// totals:
@@ -131,21 +153,25 @@ pub struct Pseudo {
 /// - total maximum Energy Shield: only the flat lines, and not on a piece of armour, where
 ///   they are local to it.
 ///
-/// A total needs at least two lines (or one that feeds several parts, for the resistances and
-/// attributes). The ones that are on make the lines they cover start off.
+/// Total elemental resistance and total maximum Life need one line: what the item is worth is
+/// the total, whichever lines give it. The others need at least two lines (or one that feeds
+/// several parts, for the resistances and attributes). The ones that are on make the lines they
+/// cover start off.
 pub fn pseudo_totals(mods: &[Mod], local: Local, stats: &Stats) -> Vec<Pseudo> {
     let Some(texts) = stats.get(GROUP) else { return Vec::new() };
     let sources: Vec<Source> = mods
         .iter()
         .enumerate()
         .filter(|(_, m)| !matches!(m.kind, ModKind::Unique | ModKind::Rune))
-        .filter_map(|(index, m)| {
-            let [line] = m.lines.as_slice() else { return None };
-            let parts = parts_of(&line.template);
-            let value = *line.values.first()?;
-            let range = line.ranges.first().copied().flatten();
-            (!parts.is_empty() && !(local != Local::None && parts == [EnergyShield]))
-                .then_some(Source { index, parts, value, range })
+        .flat_map(|(index, m)| {
+            let whole = m.lines.len() == 1;
+            m.lines.iter().filter_map(move |line| {
+                let parts = parts_of(&line.template);
+                let value = *line.values.first()?;
+                let range = line.ranges.first().copied().flatten();
+                (!parts.is_empty() && !(local != Local::None && parts == [EnergyShield]))
+                    .then_some(Source { index, whole, parts, value, range })
+            })
         })
         .collect();
 
@@ -192,13 +218,13 @@ pub fn pseudo_totals(mods: &[Mod], local: Local, stats: &Stats) -> Vec<Pseudo> {
             value,
             range,
             on,
-            covers: fed.iter().map(|(s, _)| s.index).collect(),
+            covers: fed.iter().filter(|(s, _)| s.whole).map(|(s, _)| s.index).collect(),
         });
         true
     };
 
     let with_chaos = add("+#% total Resistance", &ALL_RESISTANCES, 2, true, true, false);
-    add("+#% total Elemental Resistance", &ELEMENTAL, 2, false, !with_chaos, false);
+    add("+#% total Elemental Resistance", &ELEMENTAL, 1, false, !with_chaos, false);
     add("+# total to all Attributes", &ATTRIBUTES, 2, false, false, true);
     for (text, part) in [
         ("+# total to Strength", Strength),
@@ -210,7 +236,7 @@ pub fn pseudo_totals(mods: &[Mod], local: Local, stats: &Stats) -> Vec<Pseudo> {
             add(text, &[part], 2, false, true, false);
         }
     }
-    add("+# total maximum Life", &[Life], 2, false, true, false);
+    add("+# total maximum Life", &[Life], 1, false, true, false);
     add("+# total maximum Energy Shield", &[EnergyShield], 2, false, true, false);
     out
 }

@@ -163,6 +163,14 @@ pub fn imbued_filter(item: &crate::item::Item, stats: &Stats) -> Option<Filter> 
 }
 
 pub fn match_mod(m: &Mod, local: Local, stats: &Stats) -> Matched {
+    // A tablet's count of uses is its own pseudo filter: the rest of its implicit is the mod.
+    let trimmed;
+    let m = if m.lines.len() > 1 && m.lines.iter().any(|line| crate::pseudo::is_uses_line(&line.template)) {
+        trimmed = Mod { lines: m.lines.iter().filter(|line| !crate::pseudo::is_uses_line(&line.template)).cloned().collect(), ..m.clone() };
+        &trimmed
+    } else {
+        m
+    };
     let label = label(m);
     let found = stats
         .get(group(m))
@@ -357,6 +365,8 @@ pub fn default_filters_for(
     }
     // The unrevealed desecrated slots: asked for only on a unique, where they decide the value.
     filters.extend(crate::pseudo::unrevealed(mods, false).into_iter().map(unrevealed_filter));
+    // The uses a tablet has left.
+    filters.extend(crate::pseudo::uses_remaining(mods).map(unrevealed_filter));
     let first_mod = filters.len();
     let mut sums: Vec<(String, Option<f64>)> = Vec::new();
     for m in mods {
@@ -455,12 +465,13 @@ pub fn base_percentile(mods: &[Mod], props: &Properties, ranges: [Option<(u32, u
 pub fn unique_filters(mods: &[Mod], local: Local, stats: &Stats) -> Vec<Filter> {
     crate::pseudo::unrevealed(mods, true)
         .into_iter()
+        .chain(crate::pseudo::uses_remaining(mods))
         .map(unrevealed_filter)
         .chain(unique_mod_filters(mods, local, stats))
         .collect()
 }
 
-/// The filter of a count of unrevealed desecrated mods: at least that many.
+/// The filter of a count (unrevealed desecrated mods, uses of a tablet): at least that many.
 fn unrevealed_filter(p: crate::pseudo::Pseudo) -> Filter {
     Filter { id: p.id, min: Some(p.value), max: None, on: p.on, label: p.label, tier: None }
 }

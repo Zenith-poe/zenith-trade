@@ -130,7 +130,7 @@ pub fn unique_request(
             "status": { "option": opts.status },
             "name": name,
             "type": base,
-            "stats": [{ "type": "and", "filters": stat_filters(stats) }],
+            "stats": [{ "type": "and", "filters": stat_filters(stats, opts.game) }],
             "filters": filters
         },
         "sort": { "price": "asc" }
@@ -256,7 +256,7 @@ pub fn gem_request(
         "query": {
             "status": { "option": opts.status },
             "type": kind,
-            "stats": [{ "type": "and", "filters": stat_filters(stats) }],
+            "stats": [{ "type": "and", "filters": stat_filters(stats, opts.game) }],
             "filters": filters
         },
         "sort": { "price": "asc" }
@@ -420,7 +420,7 @@ pub fn gear_request(search: &GearSearch<'_>, opts: &SearchOptions) -> Value {
     add_group(&mut filters, "map_filters", map);
     add_group(&mut filters, "trade_filters", trade_filters(opts));
 
-    let stats = stat_filters(search.stats);
+    let stats = stat_filters(search.stats, opts.game);
 
     let mut query = Map::new();
     query.insert("status".into(), json!({ "option": opts.status }));
@@ -472,10 +472,27 @@ pub fn regroup_stats(request: &mut Value, not: &[String], count: Option<u32>, ke
 }
 
 /// The stats of a search, each with the bounds it has, as the site's `and` group takes them.
-fn stat_filters(stats: &[Stat]) -> Vec<Value> {
+fn stat_filters(stats: &[Stat], game: Game) -> Vec<Value> {
     stats
         .iter()
         .map(|(id, min, max)| {
+            // The second site lists a stat of options one entry per option, the `|` part of its
+            // id (`explicit.stat_448592698|84`, +# to Level of all Earthshatter Skills): asked by
+            // that whole id, with its bounds when it has a number. As an option it is a stat the
+            // site no longer knows.
+            if game == Game::Poe2 && id.contains('|') {
+                let mut value = Map::new();
+                if let Some(min) = min {
+                    value.insert("min".into(), number(*min));
+                }
+                if let Some(max) = max {
+                    value.insert("max".into(), number(*max));
+                }
+                if value.is_empty() {
+                    return json!({ "id": id, "disabled": false });
+                }
+                return json!({ "id": id, "value": value, "disabled": false });
+            }
             // An imbued gem's support: the site lists one stat per gem, the `|` part of the id,
             // and asks it without a value.
             // A legacy of a PoE 2 Mageblood is a stat of its own too, asked by its `|` id alone.

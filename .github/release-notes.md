@@ -1,9 +1,11 @@
 ## What's new
 
-- **PoE 2 prices are back.** poe.ninja now gives Conquerors of Wraeclast prices in exalted orbs, and Zenith Trade reads them again. Currency, runes and uniques show their price.
-- **No more freeze** on the price check key after the panel was closed with an item card open.
-- **Faster searches.** Changing mods no longer waits for the price list to download: it is refreshed in the background.
-- **Ctrl + wheel never zooms the camera.** Over the stash or the inventory it changes stash tab, anywhere else it does nothing. The wheel alone still zooms.
+- **PoE 2:** Lineage support gems are priced again (since 1.0 they no longer carry the Lineage tag).
+- **PoE 2:** a skill level stat (+# to Level of all <skill> Skills, as on Prism of Belief) no longer opens as "Unavailable Stat" on the trade site.
+- **Tablets:** the search asks for at least their uses remaining.
+- **Magic items:** every mod is selected from the start.
+- Total life and total elemental resistance show up from a single line, and count the life or resistance of hybrid mods.
+- **PoE 2:** no more "Hunter mod" mark on a mod that only shares its name with a PoE 1 influence mod.
 
 ## Install
 

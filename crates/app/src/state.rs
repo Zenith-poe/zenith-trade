@@ -274,6 +274,9 @@ fn read_with(text: &str, game: Game, pack: Option<&Pack>, pins: &Config, cover: 
             Some(pack) => match pack.categories.get(&item.class) {
                 Some(category) => {
                     filters = default_filters_for(game, &mods, &props, local, &pack.stats);
+                    if item.rarity == Rarity::Magic {
+                        all_mods_on(&mut filters, &mods, local, &pack.stats);
+                    }
                     if cover {
                         add_base_percentile(&mut filters, &mods, &props, &item.base, game);
                     }
@@ -285,6 +288,13 @@ fn read_with(text: &str, game: Game, pack: Option<&Pack>, pins: &Config, cover: 
         }
     };
     let mut rows = rows_of(&mods, local, stats, &filters, &props);
+    // The names that tell an influence, an essence or the Delve are the first game's: in the
+    // second, "Hunter's" is the accuracy prefix of any item.
+    if game == Game::Poe2 {
+        for row in &mut rows {
+            row.origin = None;
+        }
+    }
     // The built-in support of an imbued gem: a row of its own, as a mod.
     if item.imbued {
         for (index, filter) in filters.iter().enumerate().filter(|(_, filter)| filter.id.starts_with("imbued.")) {
@@ -660,6 +670,24 @@ pub fn priced_as(mut view: View, way: Option<Way>) -> View {
     view
 }
 
+/// A magic item has two mods at most, and both make it what it is: every mod is asked for, but
+/// the lines a total that is on already adds up. Not its implicit, its runes or its enchants, which
+/// its base, its sockets and its own rules (a cluster jewel's) decide.
+fn all_mods_on(filters: &mut [Filter], mods: &[Mod], local: Local, stats: &Stats) {
+    let covered: Vec<String> = pseudo_totals(mods, local, stats)
+        .into_iter()
+        .filter(|total| total.on)
+        .flat_map(|total| total.covers)
+        .filter_map(|index| mods.get(index).and_then(|m| match_mod(m, local, stats).id))
+        .collect();
+    let own = |id: &str| !is_property(id) && !is_pseudo(id) && !["implicit.", "rune.", "enchant."].iter().any(|kind| id.starts_with(kind));
+    for filter in filters.iter_mut().filter(|filter| own(&filter.id)) {
+        if !covered.contains(&filter.id) {
+            filter.on = true;
+        }
+    }
+}
+
 /// A view that would only say there is nothing to say: not an item, an item that is not priced,
 /// a stack with no price and no offer. The price-check key opens no panel for it.
 pub fn is_useless(view: &View) -> bool {
@@ -870,6 +898,7 @@ fn rows_of(mods: &[Mod], local: Local, stats: Option<&Stats>, filters: &[Filter]
     let no_stats = Stats::new();
     let mut totals = pseudo_totals(mods, local, stats.unwrap_or(&no_stats));
     totals.extend(unrevealed(mods, false));
+    totals.extend(zenith_core::pseudo::uses_remaining(mods));
     for (index, filter) in filters.iter().enumerate().filter(|(_, filter)| is_pseudo(&filter.id)) {
         let total = totals.iter().find(|total| total.id == filter.id);
         rows.push(Row {

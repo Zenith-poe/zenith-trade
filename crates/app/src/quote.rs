@@ -58,12 +58,14 @@ fn is_map(item: &Item) -> bool {
     item.class == "Maps"
 }
 
-/// A PoE 2 Lineage support gem: it trades on the currency exchange, so it is priced by its name
-/// from the list like a rune. Other gems are not.
+/// A PoE 2 support gem, which may be a Lineage one: those trade on the currency exchange, so they
+/// are priced by their name from the list like a rune. Since 1.0 a Lineage gem no longer carries
+/// the Lineage tag, so any support gem is looked up; one the list lacks has no price and no panel.
+/// Skill gems are not.
 pub fn is_lineage_gem(item: &Item) -> bool {
     item.game == zenith_core::Game::Poe2
         && item.rarity == Rarity::Gem
-        && item.sections.iter().flatten().any(|line| line.starts_with("Support,") && line.split(", ").any(|tag| tag == "Lineage"))
+        && item.sections.iter().flatten().any(|line| line.starts_with("Support,"))
 }
 
 /// Whether the item may be priced from the list, before the list is asked: what

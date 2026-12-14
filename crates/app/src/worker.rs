@@ -969,7 +969,8 @@ impl Checker {
             if !alive() {
                 return;
             }
-            match self.client.fetch(&found.query_id, page) {
+            let fetched = self.client.fetch(&found.query_id, page);
+            match fetched {
                 Ok(listings) => draft.listings.extend(listings),
                 Err(error) => {
                     log!("fetch: {error}");
