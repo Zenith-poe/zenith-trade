@@ -287,7 +287,13 @@ fn read_with(text: &str, game: Game, pack: Option<&Pack>, pins: &Config, cover: 
             },
         }
     };
-    let mut rows = rows_of(&mods, local, stats, &filters, &props);
+    // A text the site has once per kind of item is this item's kind's stat.
+    for filter in &mut filters {
+        if let Some(own) = zenith_core::matching::for_class(&filter.id, &item.class) {
+            filter.id = own;
+        }
+    }
+    let mut rows = rows_of(&mods, local, stats, &filters, &props, &item.class);
     // The names that tell an influence, an essence or the Delve are the first game's: in the
     // second, "Hunter's" is the accuracy prefix of any item.
     if game == Game::Poe2 {
@@ -858,7 +864,7 @@ pub fn local_of_for(game: Game, class: &str) -> Local {
 /// its filter. `filters` are the search's, empty when none of its mods can be asked for;
 /// `stats` is missing without a pack. A property whose filter holds the value at 20% quality
 /// (`props` says which) is marked so.
-fn rows_of(mods: &[Mod], local: Local, stats: Option<&Stats>, filters: &[Filter], props: &Properties) -> Vec<Row> {
+fn rows_of(mods: &[Mod], local: Local, stats: Option<&Stats>, filters: &[Filter], props: &Properties, class: &str) -> Vec<Row> {
     let mut rows: Vec<Row> = filters
         .iter()
         .enumerate()
@@ -929,11 +935,15 @@ fn rows_of(mods: &[Mod], local: Local, stats: Option<&Stats>, filters: &[Filter]
     let mut of_mods = filters.iter().enumerate().filter(|(_, filter)| !is_property(&filter.id) && !is_pseudo(&filter.id)).peekable();
     let mut given: Vec<(usize, &Filter)> = Vec::new();
     for m in mods {
-        // An unrevealed desecrated slot is told by its pseudo row above.
-        if is_unrevealed(m) {
+        // An unrevealed desecrated slot is told by its pseudo row above. A tablet's implicit is
+        // its base's, and its uses are their own row: it says nothing more.
+        if is_unrevealed(m) || m.lines.iter().any(|line| zenith_core::pseudo::is_uses_line(&line.template)) {
             continue;
         }
-        let matched = match_mod(m, local, stats.unwrap_or(&no_stats));
+        let mut matched = match_mod(m, local, stats.unwrap_or(&no_stats));
+        if let Some(own) = matched.id.as_deref().and_then(|id| zenith_core::matching::for_class(id, class)) {
+            matched.id = Some(own);
+        }
         let filter = matched.id.as_ref().and_then(|id| {
             if of_mods.peek().is_some_and(|(_, filter)| filter.id == *id) {
                 let next = of_mods.next()?;
@@ -959,7 +969,7 @@ fn rows_of(mods: &[Mod], local: Local, stats: Option<&Stats>, filters: &[Filter]
             origin: m.origin(),
             corruption: m.corruption,
             hidden: false,
-            implicit: is_implicit(&m.kind),
+            implicit: is_implicit(&m.kind) || m.corruption,
             variant: false,
             value: matched.value,
             range: matched.range,
@@ -1006,6 +1016,8 @@ fn kind_label(m: &Mod) -> String {
         ModKind::Prefix => "Prefix",
         ModKind::Suffix => "Suffix",
         ModKind::Unique => "Unique",
+        // What corrupting a PoE 2 item gave it, written as an enchant.
+        ModKind::Enchant if m.corruption => "Corruption Implicit",
         ModKind::Enchant => "Enchant",
         ModKind::Rune => "Rune",
         ModKind::Other(wording) => wording,

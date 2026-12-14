@@ -627,6 +627,8 @@ fn find_mod(m: &Mod, local: Local, texts: &Texts) -> Option<Found> {
             let line = m.lines.first()?;
             find_text(&line.template, &numbers(line), texts, Place::FirstLine)
         })
+        // Last, a looser reading of each line: see [`loose`].
+        .or_else(|| m.lines.iter().find_map(|line| find_text(&line.template, &numbers(line), texts, Place::Loose)))
 }
 
 /// What a text of the lists must be for a text of the item to match it.
@@ -637,6 +639,8 @@ enum Place {
     /// The only text that starts with it and goes on with other lines. The older format
     /// writes such a mod as lines that nothing ties together.
     FirstLine,
+    /// The only text that reads the same once both are made [`loose`].
+    Loose,
 }
 
 /// How the value of a stat follows from the numbers of the text that matched.
@@ -661,6 +665,7 @@ fn find_text(text: &str, numbers: &[Number], texts: &Texts, place: Place) -> Opt
             let id = match place {
                 Place::Whole(local) => find_whole(&text, local, texts),
                 Place::FirstLine => find_first_line(&text, texts),
+                Place::Loose => find_loose(&text, texts),
             }?;
             // The value, or one end of its range: what `pick` takes of each open number.
             let counted = |pick: &dyn Fn(&Number) -> f64| {
@@ -779,6 +784,7 @@ fn wordings(text: &str) -> Vec<(String, Turn)> {
         swap_sign(text),
         replace_word(text, "reduced", "increased"),
         replace_word(text, "less", "more"),
+        replace_word(text, "slower", "faster"),
     ];
     wordings.extend(
         turned
@@ -897,11 +903,20 @@ fn one_additional(text: &str) -> Vec<String> {
     let rest = &text[at + WORDS.len()..];
     let end = rest.find(|c: char| !c.is_alphanumeric()).unwrap_or(rest.len());
     let (noun, after) = rest.split_at(end);
-    [noun.strip_suffix("es"), noun.strip_suffix('s')]
+    let mut out: Vec<String> = [noun.strip_suffix("es"), noun.strip_suffix('s')]
         .into_iter()
         .flatten()
         .map(|one| format!("{}an additional {one}{after}", &text[..at]))
-        .collect()
+        .collect();
+    // A noun of several words is plural in its last: `# additional Rare Chests` as `an additional
+    // Rare Chest`.
+    let (words, last) = rest.rsplit_once(' ').unwrap_or(("", rest));
+    if !words.is_empty() {
+        for one in [last.strip_suffix("es"), last.strip_suffix('s')].into_iter().flatten() {
+            out.push(format!("{}an additional {words} {one}", &text[..at]));
+        }
+    }
+    out
 }
 
 /// `Monsters gain a Frenzy Charge on Hit` as `Monsters have #% chance to gain a Frenzy Charge on
@@ -942,6 +957,74 @@ fn find_first_line<'a>(text: &str, texts: &'a Texts) -> Option<&'a String> {
         return None;
     }
     pick(ids)
+}
+
+/// The id of the only text of the lists that reads as `text` once both are [`loose`]; none when
+/// texts of several stats do. The last try, as the game and the site differ in small ways the
+/// other wordings take one at a time and not together: `Has +# Charm Slots` is the site's
+/// `Has # Charm Slot`, `+# metres to Dodge Roll distance` its `# metre to Dodge Roll distance`.
+fn find_loose<'a>(text: &str, texts: &'a Texts) -> Option<&'a String> {
+    let wanted = loose(text);
+    let mut found: Option<&String> = None;
+    for (listed, ids) in texts {
+        // A local stat is the item's own, never a looser reading of a global one.
+        if listed.ends_with(LOCAL) || loose(listed) != wanted {
+            continue;
+        }
+        let id = pick(ids)?;
+        match found {
+            Some(seen) if seen != id => return None,
+            _ => found = Some(id),
+        }
+    }
+    found
+}
+
+/// A text with what the game and the site write differently taken out: the sign before a number,
+/// a note in parentheses at the end (`(Gold Piles)`), the case, the plural of every word, and a
+/// count the site writes as 1 (`Expeditions contain 1 Vaal Relic in Map`, which an item writes
+/// with its own number).
+fn loose(text: &str) -> String {
+    let text = text.trim_end();
+    let text = match text.rfind(" (") {
+        Some(at) if text.ends_with(')') && !text[at..].contains('#') => &text[..at],
+        _ => text,
+    };
+    let text = text.replace("+#", "#").to_lowercase();
+    text.split(' ')
+        .map(|word| {
+            if word == "1" {
+                "#".to_owned()
+            } else if let Some(one) = word.strip_suffix("ies").filter(|one| one.len() > 1) {
+                format!("{one}y")
+            } else if ["xes", "ches", "shes", "sses", "zes"].iter().any(|end| word.ends_with(end)) {
+                word[..word.len() - 2].to_owned()
+            } else if word.len() > 3 && word.ends_with('s') && !word.ends_with("ss") {
+                word[..word.len() - 1].to_owned()
+            } else {
+                word.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Stats the site lists under one text, one per kind of item: the stat number and the item class
+/// it belongs to. `#% more Spell Damage` is a wand's, a staff's or a focus's own stat.
+const CLASS_STATS: [&[(&str, &str)]; 3] = [
+    &[("stat_586295982", "Wands"), ("stat_2886964002", "Staves"), ("stat_3217704906", "Foci")],
+    &[("stat_1727490735", "Wands"), ("stat_2819922232", "Staves")],
+    &[("stat_1256719186", "Flasks"), ("stat_2541588185", "Charms")],
+];
+
+/// The id of the stat that shares `id`'s text and belongs to an item of `class`, when the site
+/// has one stat of that text per kind of item and `id` is another kind's: `explicit.stat_2886964002`
+/// (a staff's more Spell Damage) is `explicit.stat_586295982` on a wand. The group stays.
+pub fn for_class(id: &str, class: &str) -> Option<String> {
+    let (group, stat) = id.split_once('.')?;
+    let set = CLASS_STATS.iter().find(|set| set.iter().any(|(number, _)| *number == stat))?;
+    let (own, _) = set.iter().find(|(_, of)| class == *of || class.ends_with(&format!(" {of}")))?;
+    (*own != stat).then(|| format!("{group}.{own}"))
 }
 
 /// Which id to search with when a text has several: the first the site lists.

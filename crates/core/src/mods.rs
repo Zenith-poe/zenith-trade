@@ -79,14 +79,19 @@ impl Mod {
     }
 }
 
-/// The prefixes and the suffixes a rare item can still take, in that order: three of each, two
-/// for a jewel. A crafted or fractured mod fills its slot like any other. `None` for an item that
-/// is not an identified rare.
+/// The prefixes and the suffixes a rare or magic item can still take, in that order: three of
+/// each on a rare, two on a rare jewel, one on a magic item. A crafted or fractured mod fills its
+/// slot like any other. `None` for an item that is not an identified rare or magic item.
 pub fn open_affixes(item: &Item, mods: &[Mod]) -> Option<(u32, u32)> {
-    if item.rarity != crate::item::Rarity::Rare || !item.identified {
+    if !item.identified {
         return None;
     }
-    let cap: u32 = if item.class.contains("Jewel") { 2 } else { 3 };
+    let cap: u32 = match item.rarity {
+        crate::item::Rarity::Magic => 1,
+        crate::item::Rarity::Rare if item.class.contains("Jewel") => 2,
+        crate::item::Rarity::Rare => 3,
+        _ => return None,
+    };
     let count = |kind: ModKind| mods.iter().filter(|parsed| parsed.kind == kind).count() as u32;
     Some((cap.saturating_sub(count(ModKind::Prefix)), cap.saturating_sub(count(ModKind::Suffix))))
 }
@@ -123,6 +128,13 @@ pub fn parse_mods(item: &Item) -> Vec<Mod> {
                 }
                 Marks::None => {}
             }
+        }
+    }
+    // A corrupted PoE 2 item writes what corrupting gave it as an enchant: it is its corruption
+    // mod. Not a notable a jewel allocates, which comes from elsewhere.
+    if item.game == crate::game::Game::Poe2 && item.corrupted {
+        for m in mods.iter_mut().filter(|m| m.kind == ModKind::Enchant) {
+            m.corruption = !m.lines.iter().any(|line| line.template.starts_with("Allocates "));
         }
     }
     mods

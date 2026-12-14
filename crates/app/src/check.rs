@@ -659,9 +659,9 @@ impl Check {
             let label = self.any_count().map_or_else(|| "Any N".to_owned(), |n| format!("Any {n} of {on}"));
             chips.push(OptionChip { option: ItemOption::Any, label, number: None, on: self.any_count().is_some(), click: Action::ToggleAny });
         }
-        // A rare with a free slot can be asked to have it still: off, as it asks for more than the item is.
-        if self.game == Game::Poe1
-            && matches!(&self.plan, Plan::Gear { category, .. } if category != MAP_CATEGORY)
+        // A rare or magic item with a free slot can be asked to have it still: off, as it asks for
+        // more than the item is. Not a map, a waystone or a tablet.
+        if matches!(&self.plan, Plan::Gear { category, .. } if category != MAP_CATEGORY && !category.starts_with("map."))
             && let Some((prefixes, suffixes)) = open_affixes(&self.item, &parse_mods(&self.item))
         {
             if prefixes > 0 {
@@ -739,7 +739,7 @@ pub fn way_set(check: &Check, way: Way) -> (Vec<Filter>, Options) {
     for filter in &mut filters {
         filter.on = false;
     }
-    // A map keeps any boss of its family, and its influence.
+    // A map keeps any boss of its family, and its influence; a tablet its uses.
     for filter in filters.iter_mut().filter(|filter| kept_on_base(&filter.id)) {
         filter.on = true;
     }
@@ -1625,7 +1625,8 @@ pub fn is_any_boss(id: &str) -> bool {
 
 /// What the base view of a map keeps on: any boss of its family, and its influence.
 fn kept_on_base(id: &str) -> bool {
-    is_any_boss(id) || id.starts_with(MAP_INFLUENCE)
+    // A tablet's uses are part of what its base is worth.
+    is_any_boss(id) || id.starts_with(MAP_INFLUENCE) || id == "pseudo.pseudo_number_of_uses_remaining"
 }
 
 /// The name a request asks the bulk exchange for, when it is a bulk one.

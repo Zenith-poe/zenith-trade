@@ -1895,6 +1895,32 @@ fn shown(check: &Check, row: &state::Row) -> bool {
     check.reveal || !check.hides(row)
 }
 
+/// The size of the word in the tier column of a line above the mods.
+const HEAD_TEXT: f32 = 9.5;
+
+/// The word in the tier column of a line above the mods: `ITEM` for a number of the item (its
+/// defence, its damage), `TOTAL` for a total of several mods, `COUNT` for another pseudo stat (the
+/// uses of a tablet, its open slots). `None` for a mod.
+fn head_word(row: &crate::check::Row) -> Option<&'static str> {
+    match row.kind.as_deref() {
+        None => Some("ITEM"),
+        Some("Pseudo") if row.id.as_deref().is_some_and(|id| id.contains("total")) => Some("TOTAL"),
+        Some("Pseudo") => Some("COUNT"),
+        Some(_) => None,
+    }
+}
+
+/// The word in the tier column of a line that has no tier: the line above the mods, as
+/// [`head_word`] says, then `IMPL` for an implicit of the base and `RUNE` for what a socketed
+/// rune gives.
+fn side_word(row: &crate::check::Row) -> Option<&'static str> {
+    head_word(row).or_else(|| match row.kind.as_deref() {
+        Some("Rune") => Some("RUNE"),
+        Some(_) if row.implicit => Some("IMPL"),
+        _ => None,
+    })
+}
+
 fn mod_rows(pen: &Pen<'_>, frame: &Frame, mut y: f32, check: &Check, face: &Face<'_>, touch: &mut Touch) -> f32 {
     if !check.rows.iter().any(|row| shown(check, row)) {
         return y;
@@ -1905,7 +1931,11 @@ fn mod_rows(pen: &Pen<'_>, frame: &Frame, mut y: f32, check: &Check, face: &Face
     let text_x = frame.left + TIERS + 2.0 + ROW_GAP;
     let (size, line_height) = ROW_TEXT;
     let mut after_implicit = false;
+    let mut after_head = false;
     for row in check.rows.iter().filter(|row| shown(check, row)) {
+        let head = head_word(row).is_some();
+        let first_mod = after_head && !head;
+        after_head = head;
         let mark = check.mark(row);
         let on = mark == Mark::Searched;
         let excluded = row.filter.is_some_and(|filter| check.excluded(filter));
@@ -1943,8 +1973,13 @@ fn mod_rows(pen: &Pen<'_>, frame: &Frame, mut y: f32, check: &Check, face: &Face
         if on && look::marker() == Marker::Band {
             pen.boxed(pen.r(frame.left - 4.0, y, frame.right - frame.left + 8.0, block), 9, tone_raise(), tone_hair());
         }
+        // The item's numbers and the totals first, then the mods as the item writes them: a
+        // line between the two, plainer than the hairline after the implicits.
+        if first_mod {
+            pen.fill(frame.left - 4.0, y - 0.5, frame.right - frame.left + 8.0, 1.5, 0, tone_line());
+        }
         // The first mod after the implicit ones: the hairline, over the lift of either row.
-        if after_implicit && row.kind.is_some() && !row.implicit {
+        if after_implicit && row.kind.is_some() && !row.implicit && !first_mod {
             pen.fill(frame.left, y, frame.right - frame.left, 1.0, 0, tone_hair());
         }
         after_implicit = row.implicit;
@@ -2025,11 +2060,21 @@ fn mod_rows(pen: &Pen<'_>, frame: &Frame, mut y: f32, check: &Check, face: &Face
                 if row.filter.is_some_and(|filter| check.is_pure(filter)) {
                     pure_mark(pen, frame.left, mark_y);
                 }
+            } else if index == 0 && special.is_none() && row.tier.is_none() && (head_word(row).is_some() || row.kind.as_deref() == Some("Rune")) {
+                // The line above the mods and a rune's say what they are, even on an item whose
+                // mods have their roll bar there.
+                let word = side_word(row).unwrap_or_default();
+                let text = pen.t(word, F::T700, HEAD_TEXT, if on { tone_gold() } else { tone_mute() });
+                pen.draw(&text, frame.left, mark_y + (ROW - TIER_TEXT.1) / 2.0 + pen.bl(HEAD_TEXT, TIER_TEXT.1));
             } else if index == 0 && (row.tier.is_some() || untiered || special.is_some()) {
                 tier_mark(pen, touch, frame.left, mark_y, row.tier, row.roll, on, special);
                 if row.filter.is_some_and(|filter| check.is_pure(filter)) {
                     pure_mark(pen, frame.left, mark_y);
                 }
+            } else if let Some(word) = side_word(row).filter(|_| index == 0) {
+                // Where a mod has its tier, what the line is: a number of the item, a total.
+                let text = pen.t(word, F::T700, HEAD_TEXT, if on { tone_gold() } else { tone_mute() });
+                pen.draw(&text, frame.left, mark_y + (ROW - TIER_TEXT.1) / 2.0 + pen.bl(HEAD_TEXT, TIER_TEXT.1));
             }
             let lift = if index == 0 && scale.is_some() { SLIDER_LIFT } else { 0.0 };
             let base = y + (ROW - line_height) / 2.0 - lift + pen.bl(size, line_height);

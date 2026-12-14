@@ -58,7 +58,7 @@ pub fn uses_remaining(mods: &[Mod]) -> Option<Pseudo> {
 }
 
 /// Whether a line of a tablet's implicit is the count of its uses, which its pseudo total tells.
-pub(crate) fn is_uses_line(template: &str) -> bool {
+pub fn is_uses_line(template: &str) -> bool {
     matches!(template, "# uses remaining" | "# use remaining")
 }
 
