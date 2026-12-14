@@ -759,6 +759,15 @@ impl Window {
                     }
                     ui.label(hint(self.prices.said.lock().unwrap().as_str()));
                 });
+                // The runes starred in the picker, one row per item class.
+                for (class, name) in crate::rune_picks::all() {
+                    Self::row(ui, &format!("Rune: {class}"), &mut |ui| {
+                        ui.label(label(&name));
+                        if ui.add(egui::Button::new(t("\u{00d7}", 17.0, 600.0, p.star)).min_size(Vec2::new(24.0, 24.0))).clicked() {
+                            crate::rune_picks::clear(&class);
+                        }
+                    });
+                }
                 ui.add_space(24.0);
                 ui.label(t(NOTICE, 12.5, 500.0, p.mute));
             }

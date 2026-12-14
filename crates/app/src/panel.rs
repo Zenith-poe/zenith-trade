@@ -887,6 +887,17 @@ pub fn show(ui: &mut egui::Ui, view: &View, face: &Face<'_>, now: i64, beat: f32
             ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("zenith-rate-chaos"), !now));
         }
     }
+    if let Some(chips) = ui.ctx().data(|data| data.get_temp::<Vec<(Rect, String)>>(rune_chips_id())) {
+        for (index, (rect, tier)) in chips.iter().enumerate() {
+            let response = ui.interact(*rect, ui.scope_id().with(("rune-tier", index)), egui::Sense::CLICK);
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if response.clicked() {
+                ui.ctx().data_mut(|data| data.insert_temp(rune_tier_id(), tier.clone()));
+            }
+        }
+    }
     for track in &tracks {
         // A thing of its own for egui, which gives a press to the nearest thing that can be
         // clicked: a press on a track is for no zone beside it.
@@ -1013,6 +1024,9 @@ fn lay(
     let pen = Pen { ctx, p, o: origin.to_vec2() + vec2(hair, hair), hair, ppp, game: view.check().map_or(zenith_core::Game::Poe1, |check| check.game) };
     let frame = Frame { left: 16.0, right: WIDTH - 2.0 * hair - 16.0 };
     let fields = face.fields;
+    if p.is_some() {
+        ctx.data_mut(|data| data.insert_temp(rune_chips_id(), Vec::<(Rect, String)>::new()));
+    }
     // An unidentified unique waiting for its pick shows the picker, not a menu of names.
     let picking = view.check().is_some_and(picking);
     let menu_chip = face.menu.or_else(|| view.check().filter(|check| check.candidates_open && !picking).map(|_| Chip::Unique));
@@ -1078,7 +1092,7 @@ fn lay(
                 y = ways(&pen, &frame, y, check, &mut touch);
                 let chips = option_chips(&pen, &frame, y, check, fields, &mut touch);
                 let chipped = chips > y;
-                y = chips;
+                y = sockets(&pen, &frame, chips, check, &mut touch);
                 if !check.rows.is_empty() {
                     // Under the chips their own padding is the gap; before the settings and
                     // their rule, the rows keep theirs.
@@ -1092,6 +1106,7 @@ fn lay(
                 y = ninja_line(&pen, &frame, y, check, now);
                 y = ways(&pen, &frame, y, check, &mut touch);
                 y = option_chips(&pen, &frame, y, check, fields, &mut touch);
+                y = sockets(&pen, &frame, y, check, &mut touch);
                 y = mod_rows(&pen, &frame, y, check, face, &mut touch);
                 // What comes under the listings: the bars, the reason the list stops short, the
                 // footer and the plate's border. A plate that would be too tall lists fewer: the
@@ -1338,6 +1353,291 @@ fn picker(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, touch: &mut Touch
     }
     let rows = check.candidates.len().div_ceil(columns) as f32;
     top + rows * (tile_h + GAP) - GAP + 6.0
+}
+
+/// Where the rune picker's tier chips were drawn this frame, for the click that picks a tier.
+fn rune_chips_id() -> egui::Id {
+    egui::Id::unique("zenith-rune-chips")
+}
+
+/// The tier the rune picker lists; kept for the session.
+fn rune_tier_id() -> egui::Id {
+    egui::Id::unique("zenith-rune-tier")
+}
+
+/// The picker tab a socketable is listed under: talismans, legacy ones and the rest share one.
+fn rune_group(tab: zenith_core::runes::RuneTab) -> zenith_core::runes::RuneTab {
+    use zenith_core::runes::RuneTab;
+    match tab {
+        RuneTab::Talisman | RuneTab::Legacy => RuneTab::Other,
+        tab => tab,
+    }
+}
+
+/// The order tiers are listed in: the four of the runes, then the others by name.
+fn tier_order(tier: &str) -> (u8, String) {
+    let rank = match tier {
+        "lesser" => 0,
+        "normal" => 1,
+        "greater" => 2,
+        "perfect" => 3,
+        _ => 4,
+    };
+    (rank, tier.to_owned())
+}
+
+/// A five-pointed star centred at `cx`, `cy`: filled, or an outline.
+fn star(pen: &Pen<'_>, cx: f32, cy: f32, r: f32, filled: bool, colour: Color32) {
+    let at = |angle: f32, radius: f32| pen.at(cx + radius * angle.cos(), cy + radius * angle.sin());
+    let tip = |i: usize| at(-std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / 5.0, r);
+    let inner = |i: usize| at(-std::f32::consts::FRAC_PI_2 + (i as f32 + 0.5) * std::f32::consts::TAU / 5.0, r * 0.45);
+    if filled {
+        // The star is concave: a pentagon and five tips, each of them convex.
+        pen.add(Shape::convex_polygon((0..5).map(inner).collect(), colour, Stroke::NONE));
+        for i in 0..5 {
+            pen.add(Shape::convex_polygon(vec![inner((i + 4) % 5), tip(i), inner(i)], colour, Stroke::NONE));
+        }
+    } else {
+        let mut points = Vec::new();
+        for i in 0..5 {
+            points.push(tip(i));
+            points.push(inner(i));
+        }
+        pen.add(Shape::closed_line(points, Stroke::new(1.0, colour)));
+    }
+}
+
+/// A socketable's picture in `square`, or a soft plate with its first letter.
+fn socketable_picture(pen: &Pen<'_>, name: &str, url: &str, square: Rect) {
+    match icons::get_url(pen.ctx, pen.game, &format!("rune:{name}"), url) {
+        Some(texture) => pen.picture(texture, square),
+        None => {
+            pen.add(Shape::circle_filled(square.center(), square.width() / 2.0 - 2.0, Color32::from_white_alpha(14)));
+            let initial = pen.t(&name.chars().next().map(String::from).unwrap_or_default(), F::T600, 13.0, tone_mute());
+            let at = square.center() - pen.o;
+            pen.draw(&initial, at.x - initial.w / 2.0, at.y - 10.0 + pen.bl(13.0, 20.0));
+        }
+    }
+}
+
+/// An empty socket: a dark round hole with a soft rim.
+fn empty_socket(pen: &Pen<'_>, centre: Pos2, radius: f32) {
+    pen.add(Shape::circle_filled(centre, radius, Color32::from_black_alpha(120)));
+    pen.add(Shape::circle_stroke(centre, radius, Stroke::new(1.0, Color32::from_white_alpha(46))));
+    pen.add(Shape::circle_stroke(centre, radius - 3.0, Stroke::new(1.0, Color32::from_white_alpha(14))));
+}
+
+/// The sockets of the item as a row of round holes: what each holds, a gold ring on the ones the
+/// player changed, a brighter one on the open one. Returns the y under the row.
+/// The rune sockets under the chips, and the picker of the open one.
+fn sockets(pen: &Pen<'_>, frame: &Frame, mut y: f32, check: &Check, touch: &mut Touch) -> f32 {
+    if let Some(runes) = &check.runes {
+        y = rune_row(pen, frame, y, runes, touch);
+        if runes.open.is_some() {
+            y = rune_picker(pen, frame, y, check, runes, touch);
+        }
+    }
+    y
+}
+
+fn rune_row(pen: &Pen<'_>, frame: &Frame, y: f32, runes: &crate::check::RuneSlots, touch: &mut Touch) -> f32 {
+    use crate::check::Slot;
+    const SIZE: f32 = 34.0;
+    const GAP: f32 = 10.0;
+    let defs = zenith_data::runes();
+    let top = y + 4.0;
+    for (index, slot) in runes.chosen.iter().enumerate() {
+        let x = frame.left + index as f32 * (SIZE + GAP);
+        let rect = pen.r(x, top, SIZE, SIZE);
+        let centre = rect.center();
+        let open = runes.open == Some(index);
+        let changed = runes.original.get(index).is_some_and(|original| original != slot);
+        if open || touch.over(rect) {
+            pen.add(Shape::circle_filled(centre, SIZE / 2.0 + 3.0, tone_raise()));
+        }
+        let inner = Rect::from_center_size(centre, vec2(SIZE - 8.0, SIZE - 8.0));
+        let mut tip = None;
+        match slot {
+            Slot::Empty => empty_socket(pen, centre, SIZE / 2.0 - 3.0),
+            Slot::Rune(at) => match defs.get(*at) {
+                Some(def) => {
+                    socketable_picture(pen, &def.name, &def.icon, Rect::from_center_size(centre, vec2(SIZE - 4.0, SIZE - 4.0)));
+                    tip = Some(def.name.clone());
+                }
+                None => empty_socket(pen, centre, SIZE / 2.0 - 3.0),
+            },
+            Slot::Unknown(lines) => {
+                empty_socket(pen, centre, SIZE / 2.0 - 3.0);
+                let mark = pen.t("?", F::T700, 15.0, tone_gold());
+                let at = inner.center() - pen.o;
+                pen.draw(&mark, at.x - mark.w / 2.0, at.y - 10.0 + pen.bl(15.0, 20.0));
+                tip = Some(lines.join(", "));
+            }
+        }
+        if changed || open {
+            let (colour, width) = if changed { (tone_gold(), 2.0) } else { (tone_star(), 1.5) };
+            pen.add(Shape::circle_stroke(centre, SIZE / 2.0, Stroke::new(width, colour)));
+        }
+        if let Some(tip) = tip {
+            touch.tips.push((rect, tip));
+        }
+        touch.zone(rect, Action::OpenSocket(if open { None } else { Some(index) }));
+    }
+    top + SIZE + 8.0
+}
+
+/// The picker of the open socket: the tabs, the tier chips, then one row per socketable that fits
+/// the item, its effect with the numbers filled in. Returns the y under it.
+fn rune_picker(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, runes: &crate::check::RuneSlots, touch: &mut Touch) -> f32 {
+    use crate::check::Slot;
+    use zenith_core::runes::RuneTab;
+    let Some(open) = runes.open else { return y };
+    let defs = zenith_data::runes();
+    let class = check.item.class.as_str();
+    let fits = |at: usize| defs[at].effect_for(class).is_some_and(|effect| !effect.lines.is_empty());
+    let (left, right) = (frame.left, frame.right);
+    let mut y = y + 2.0;
+
+    // The tabs: only those with something for this item; Rune is always there.
+    let mut x = left;
+    let selected = rune_group(runes.tab);
+    for (tab, label) in [(RuneTab::Rune, "Rune"), (RuneTab::SoulCore, "Soul Core"), (RuneTab::Idol, "Idol"), (RuneTab::Other, "Other")] {
+        if tab != RuneTab::Rune && tab != selected && !(0..defs.len()).any(|at| rune_group(defs[at].tab) == tab && fits(at)) {
+            continue;
+        }
+        let on = tab == selected;
+        let rect = pen.r(x - 6.0, y, 0.0, 26.0);
+        let probe = pen.t(label, F::T600, 12.0, tone_mute());
+        let rect = Rect::from_min_size(rect.min, vec2(probe.w + 12.0, 26.0));
+        let over = touch.over(rect);
+        let colour = if on { tone_gold_hi() } else if over { tone_star() } else { tone_mute() };
+        pen.draw(&pen.t(label, F::T600, 12.0, colour), x, y + 4.0 + pen.bl(12.0, 16.0));
+        if on {
+            pen.fill(x, y + 23.0, probe.w, 2.0, 1, tone_gold());
+        }
+        touch.zone(rect, Action::RuneTab(tab));
+        x += probe.w + 16.0;
+    }
+    // The empty socket, as its own round hole at the right: no word.
+    {
+        let rect = pen.r(right - 26.0, y, 26.0, 26.0);
+        let centre = rect.center();
+        if touch.over(rect) {
+            pen.add(Shape::circle_filled(centre, 14.0, tone_raise()));
+        }
+        empty_socket(pen, centre, 9.0);
+        if runes.chosen.get(open) == Some(&Slot::Empty) {
+            pen.add(Shape::circle_stroke(centre, 12.0, Stroke::new(1.5, tone_gold())));
+        }
+        touch.tips.push((rect, "Empty socket".to_owned()));
+        touch.zone(rect, Action::SetSocket(open, None));
+    }
+    y += 28.0;
+
+    // What this tab holds for the item, the offered one apart.
+    let entries: Vec<usize> = (0..defs.len()).filter(|&at| rune_group(defs[at].tab) == selected && fits(at)).collect();
+    let offered = crate::rune_picks::offered(class).filter(|at| entries.contains(at));
+    let favourite = crate::rune_picks::favourite(class);
+    let mut tiers: Vec<String> = Vec::new();
+    for &at in &entries {
+        if !tiers.contains(&defs[at].tier) {
+            tiers.push(defs[at].tier.clone());
+        }
+    }
+    tiers.sort_by_key(|tier| tier_order(tier));
+    let stored = pen.ctx.data(|data| data.get_temp::<String>(rune_tier_id()));
+    let tier = stored
+        .filter(|tier| tiers.contains(tier))
+        .or_else(|| offered.map(|at| defs[at].tier.clone()))
+        .or_else(|| tiers.iter().find(|tier| *tier == "greater").cloned())
+        .or_else(|| tiers.first().cloned())
+        .unwrap_or_default();
+    if tiers.len() > 1 {
+        let mut chips = Vec::new();
+        let mut x = left;
+        for name in &tiers {
+            let mut label = name.clone();
+            if let Some(first) = label.get_mut(0..1) {
+                first.make_ascii_uppercase();
+            }
+            let on = *name == tier;
+            let probe = pen.t(&label, F::T600, 11.0, tone_mute());
+            let rect = pen.r(x, y, probe.w + 16.0, 22.0);
+            let colour = if on { tone_gold_hi() } else if touch.over(rect) { tone_star() } else { tone_mute() };
+            if on {
+                pen.fill(x, y, probe.w + 16.0, 22.0, 11, Color32::from_rgba_unmultiplied(0xC8, 0xA0, 0x4A, 36));
+            }
+            pen.draw(&pen.t(&label, F::T600, 11.0, colour), x + 8.0, y + 3.0 + pen.bl(11.0, 16.0));
+            chips.push((rect, name.clone()));
+            x += probe.w + 20.0;
+        }
+        if pen.p.is_some() {
+            pen.ctx.data_mut(|data| data.insert_temp(rune_chips_id(), chips));
+        }
+        y += 28.0;
+    }
+
+    let shown: Vec<usize> = offered.into_iter().chain(entries.iter().copied().filter(|&at| defs[at].tier == tier && Some(at) != offered)).collect();
+    // Whatever the tab holds, the panel stays on screen: rows that do not fit are left out.
+    let limit = MAX_HEIGHT - 250.0;
+    for at in shown {
+        let def = &defs[at];
+        let Some(effect) = def.effect_for(class) else { continue };
+        let texts: Vec<String> = effect.lines.iter().map(|line| fill_numbers(&line.text, &line.values)).collect();
+        let height = (10.0 + 16.0 + 14.0 * texts.len() as f32).max(36.0);
+        if y + height > limit {
+            break;
+        }
+        let rect = pen.r(left - 6.0, y, right - left + 12.0, height);
+        let current = runes.chosen.get(open) == Some(&Slot::Rune(at));
+        let over = touch.over(rect);
+        let first = Some(at) == offered;
+        if current {
+            pen.fill(left - 6.0, y, right - left + 12.0, height, 8, Color32::from_rgba_unmultiplied(0xC8, 0xA0, 0x4A, 40));
+        } else if first {
+            pen.fill(left - 6.0, y, right - left + 12.0, height, 8, Color32::from_rgba_unmultiplied(0xC8, 0xA0, 0x4A, 20));
+        } else if over {
+            pen.fill(left - 6.0, y, right - left + 12.0, height, 8, tone_raise());
+        }
+        socketable_picture(pen, &def.name, &def.icon, Rect::from_min_size(pen.at(left, y + (height - 28.0) / 2.0), vec2(28.0, 28.0)));
+        let text_x = left + 28.0 + 10.0;
+        let room = right - 26.0 - text_x;
+        let colour = if over || current { tone_gold_hi() } else { tone_star() };
+        pen.draw(&pen.fitted(&def.name, F::T600, 12.0, colour, 0.0, room), text_x, y + 5.0 + pen.bl(12.0, 16.0));
+        for (line, text) in texts.iter().enumerate() {
+            let drawn = pen.fitted(text, F::T400, 11.0, tone_mute(), 0.0, room);
+            pen.draw(&drawn, text_x, y + 5.0 + 16.0 + line as f32 * 14.0 + pen.bl(11.0, 14.0));
+        }
+        touch.zone(rect, Action::SetSocket(open, Some(at)));
+        // The star comes after the row's own zone, so it answers first where they overlap.
+        let mark = Rect::from_center_size(pen.r(right - 8.0, y + height / 2.0, 0.0, 0.0).min, vec2(22.0, 22.0));
+        let hot = touch.over(mark);
+        let lit = favourite == Some(at);
+        let colour = if lit || hot { tone_gold_hi() } else { Color32::from_white_alpha(70) };
+        star(pen, right - 8.0, y + height / 2.0, 6.5, lit, colour);
+        touch.zone(mark, Action::FavouriteRune(at));
+        y += height + 2.0;
+    }
+    y + 6.0
+}
+
+/// A line's text with each `#` replaced by its value, whole numbers without a decimal point; a
+/// line break reads as a space.
+fn fill_numbers(text: &str, values: &[f64]) -> String {
+    let mut values = values.iter();
+    let mut out = String::new();
+    for ch in text.chars() {
+        match ch {
+            '#' => match values.next() {
+                Some(value) if value.fract().abs() < 1e-9 => out.push_str(&format!("{}", *value as i64)),
+                Some(value) => out.push_str(&format!("{value:.1}")),
+                None => out.push('#'),
+            },
+            '\n' => out.push(' '),
+            ch => out.push(ch),
+        }
+    }
+    out
 }
 
 fn tone_danger() -> Color32 {

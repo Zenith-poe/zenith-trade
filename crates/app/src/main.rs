@@ -310,6 +310,7 @@ mod panel;
 #[cfg_attr(not(feature = "dev"), allow(dead_code))]
 mod quote;
 mod rebind;
+mod rune_picks;
 // Some of its items serve only the developer runs: see the `dev` feature.
 #[cfg_attr(not(feature = "dev"), allow(dead_code))]
 mod slider;
@@ -1454,6 +1455,10 @@ fn act(action: Action, budget: Budget) {
         act_menu(action);
         return;
     }
+    if let Action::SetSocket(..) | Action::FavouriteRune(_) = action {
+        act_runes(action);
+        return;
+    }
     let mut view = VIEW.lock().unwrap().clone();
     let effect = match &mut view {
         View::Item(check) => check::act(check, &action, budget),
@@ -1494,6 +1499,30 @@ fn act(action: Action, budget: Budget) {
         }
     }
     // The frame that saw the click painted the panel as it was.
+    if let Some(ctx) = CTX.get() {
+        ctx.request_repaint();
+    }
+}
+
+/// A rune picked for a socket, or starred for the item's class. The item is read again with the
+/// new runes; no search is sent, the panel offers Search again.
+fn act_runes(action: Action) {
+    let view = VIEW.lock().unwrap().clone();
+    if let View::Item(check) = view {
+        match action {
+            Action::SetSocket(socket, rune) => {
+                let mut chosen = check.runes.as_ref().map(|runes| runes.chosen.clone()).unwrap_or_default();
+                if let Some(slot) = chosen.get_mut(socket) {
+                    *slot = rune.map_or(check::Slot::Empty, check::Slot::Rune);
+                    let pins = *CONFIG.lock().unwrap();
+                    let next = state::with_sockets(&check, chosen, pack_of(check.game).as_deref(), &pins);
+                    refit(View::Item(next));
+                }
+            }
+            Action::FavouriteRune(rune) => rune_picks::set_favourite(&check.item.class, rune),
+            _ => {}
+        }
+    }
     if let Some(ctx) = CTX.get() {
         ctx.request_repaint();
     }

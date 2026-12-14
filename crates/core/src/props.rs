@@ -170,7 +170,8 @@ pub fn parse_properties(item: &Item) -> Properties {
             "Evasion Rating" => keep_first(&mut properties.evasion, whole(value)),
             "Energy Shield" => keep_first(&mut properties.energy_shield, whole(value)),
             "Ward" => keep_first(&mut properties.ward, whole(value)),
-            "Chance to Block" => keep_first(&mut properties.block, whole(value)),
+            // "Block chance: 29% (augmented)" in PoE 2.
+            "Chance to Block" | "Block chance" => keep_first(&mut properties.block, whole(value)),
             "Physical Damage" => keep_first(&mut properties.physical, damage(value).next()),
             "Elemental Damage" if properties.elemental.is_empty() => {
                 properties.elemental = damage(value).collect();

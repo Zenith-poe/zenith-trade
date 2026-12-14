@@ -5,11 +5,13 @@ pub mod build;
 pub mod classes;
 pub mod fetch;
 pub mod pack;
+mod runes;
 
 pub use build::{BuildError, build, build_for};
 pub use classes::{CLASSES, CLASSES_POE2, category, category_for, is_local_class, is_local_class_for};
 pub use fetch::{FetchError, fetch, fetch_for};
 pub use pack::{Changes, Pack, PackError, changes};
+pub use runes::runes;
 
 /// The variant mod lines of the uniques that draw them from a pool (Zana's Ingenuity), from
 /// Path of Building's unique data: see `tools/gen-unique-variants.py` and THIRD_PARTY_NOTICES.

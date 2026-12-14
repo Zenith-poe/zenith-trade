@@ -9,7 +9,7 @@ use zenith_core::{
 use zenith_data::{Changes, Pack, changes};
 use zenith_trade::{Listing, TradeError};
 
-use crate::check::{Action, ItemOption, OptionChip, Way, apply, is_property};
+use crate::check::{RuneSlots, Slot, Action, ItemOption, OptionChip, Way, apply, is_property};
 use zenith_prices::PriceList;
 
 use crate::config::Config;
@@ -374,7 +374,244 @@ fn read_with(text: &str, game: Game, pack: Option<&Pack>, pins: &Config, cover: 
     }
     pins.apply(&mut check.options);
     check.result.problem = problem.map(str::to_owned);
+    if game == Game::Poe2 {
+        let sockets = zenith_core::runes::read_sockets(&check.item, zenith_data::runes());
+        let mut slots: Vec<Slot> = sockets
+            .filled
+            .into_iter()
+            .map(|socket| match socket {
+                zenith_core::runes::Socket::Known(at) => Slot::Rune(at),
+                zenith_core::runes::Socket::Unknown(lines) => Slot::Unknown(lines),
+            })
+            .collect();
+        slots.extend((0..sockets.empty).map(|_| Slot::Empty));
+        if !slots.is_empty() {
+            check.runes = Some(RuneSlots { original: slots.clone(), chosen: slots, open: None, tab: zenith_core::runes::RuneTab::Rune });
+        }
+    }
     View::Item(check)
+}
+
+/// The check of the same item with other runes in its sockets. The item's text is written again
+/// with the chosen runes' lines and numbers and read the normal way, so the rows, the totals and
+/// the filters all come from the same reading. What the player changed is carried over; the old
+/// result stays, marked stale: no search is made.
+pub fn with_sockets(check: &Check, chosen: Vec<Slot>, pack: Option<&Pack>, pins: &Config) -> Check {
+    let Some(runes) = &check.runes else { return check.clone() };
+    // Always from the item as copied: changes never chain, and nothing drifts by rounding.
+    let base = check.copied.as_ref().unwrap_or(&check.item);
+    let text = if chosen == runes.original {
+        base.sections.iter().map(|lines| lines.join("\n")).collect::<Vec<_>>().join("\n--------\n")
+    } else {
+        socketed_text(base, &chosen, zenith_data::runes())
+    };
+    let mut next = match read_pinned_for(&text, check.game, pack, pins) {
+        View::Item(next) => next,
+        _ => {
+            let mut same = check.clone();
+            if let Some(slots) = &mut same.runes {
+                slots.chosen = chosen;
+            }
+            same.stale = true;
+            return same;
+        }
+    };
+    next.options = check.options;
+    next.way = check.way;
+    next.reveal = check.reveal;
+    for (filter, default) in check.filters.iter().zip(check.defaults()) {
+        if let Some(target) = next.filters.iter_mut().find(|other| other.id == filter.id) {
+            if filter.on != default.on {
+                target.on = filter.on;
+            }
+            if filter.min != default.min {
+                target.min = filter.min;
+            }
+            if filter.max != default.max {
+                target.max = filter.max;
+            }
+        }
+    }
+    let index_of = |next: &Check, from: usize| check.filters.get(from).and_then(|old| next.filters.iter().position(|filter| filter.id == old.id));
+    for &old in &check.not {
+        if let Some(at) = index_of(&next, old) {
+            next.not.push(at);
+            next.filters[at].on = false;
+        }
+    }
+    for &old in &check.pure {
+        if let Some(at) = index_of(&next, old) {
+            next.pure.push(at);
+        }
+    }
+    // The runes the player put in or took out are what the search is about.
+    if chosen != runes.original {
+        for filter in next.filters.iter_mut().filter(|filter| filter.id.starts_with("rune.")) {
+            filter.on = true;
+        }
+    }
+    next.copied = Some(base.clone());
+    next.runes = Some(RuneSlots { original: runes.original.clone(), chosen, open: None, tab: runes.tab });
+    next.result = check.result.clone();
+    next.stale = true;
+    next
+}
+
+/// How a rune number is written in an item's text.
+fn written(value: f64) -> String {
+    if value.fract() == 0.0 { format!("{value:.0}") } else { value.to_string() }
+}
+
+/// A template with its numbers put back in place of the `#`.
+fn filled(template: &str, values: &[f64]) -> String {
+    let mut values = values.iter();
+    let mut out = String::new();
+    for part in template.split_inclusive('#') {
+        match part.strip_suffix('#') {
+            Some(before) => {
+                out.push_str(before);
+                out.push_str(&values.next().map_or_else(|| "#".to_owned(), |value| written(*value)));
+            }
+            None => out.push_str(part),
+        }
+    }
+    out
+}
+
+const ELEMENTS: [&str; 3] = ["Fire", "Cold", "Lightning"];
+
+/// The item's text with `chosen` in its sockets: the rune section, and the defence, damage and
+/// speed lines, written again.
+fn socketed_text(item: &Item, chosen: &[Slot], defs: &[zenith_core::runes::RuneDef]) -> String {
+    use zenith_core::runes::RuneLine;
+    let mods = parse_mods(item);
+    // The item's own rune lines, by the text as written.
+    let own: Vec<&zenith_core::ModLine> = mods.iter().filter(|m| m.kind == ModKind::Rune).flat_map(|m| m.lines.iter()).collect();
+
+    // The lines the chosen sockets give: identical templates merged by summing, as the game does.
+    let mut merged: Vec<RuneLine> = Vec::new();
+    let mut kept: Vec<String> = Vec::new();
+    let mut unknown: Vec<RuneLine> = Vec::new();
+    for slot in chosen {
+        match slot {
+            Slot::Empty => {}
+            Slot::Rune(at) => {
+                let Some(effect) = defs.get(*at).and_then(|def| def.effect_for(&item.class)) else { continue };
+                for line in &effect.lines {
+                    match merged.iter_mut().find(|m| m.text == line.text && m.values.len() == line.values.len()) {
+                        Some(m) => m.values.iter_mut().zip(&line.values).for_each(|(sum, value)| *sum += value),
+                        None => merged.push(line.clone()),
+                    }
+                }
+            }
+            Slot::Unknown(lines) => {
+                for text in lines {
+                    kept.push(if text.ends_with("(rune)") { text.clone() } else { format!("{text} (rune)") });
+                    if let Some(line) = own.iter().find(|line| &line.text == text) {
+                        unknown.push(RuneLine { stat: String::new(), text: line.template.clone(), values: line.values.clone() });
+                    }
+                }
+            }
+        }
+    }
+    let mut section: Vec<String> = merged.iter().map(|line| format!("{} (rune)", filled(&line.text, &line.values))).collect();
+    section.extend(kept);
+    let mut all_lines = merged;
+    all_lines.extend(unknown);
+
+    let props = parse_properties(item);
+    let new = zenith_core::rune_props::with_runes(&props, &mods, &all_lines);
+
+    let mut sections = item.sections.clone();
+    match sections.iter().position(|lines| lines.iter().any(|line| line.ends_with("(rune)"))) {
+        Some(at) if section.is_empty() => {
+            sections.remove(at);
+        }
+        Some(at) => sections[at] = section,
+        None if section.is_empty() => {}
+        None => {
+            if let Some(at) = sections.iter().position(|lines| lines.iter().any(|line| line.starts_with("Item Level:"))) {
+                sections.insert(at + 1, section);
+            }
+        }
+    }
+
+    rewrite_properties(&mut sections, &props, &new, &mods, &all_lines);
+
+    let mut out = Vec::new();
+    for (at, lines) in sections.iter().enumerate() {
+        if at > 0 {
+            out.push("--------".to_owned());
+        }
+        out.extend(lines.iter().cloned());
+    }
+    out.join("\n")
+}
+
+/// Writes the number of a property line again, keeping its mark: `Armour: 1131 (augmented)`.
+fn with_number(line: &str, prefix: &str, number: &str) -> String {
+    let tail = &line[prefix.len()..];
+    match tail.split_once(' ') {
+        Some((_, rest)) => format!("{prefix}{number} {rest}"),
+        None => format!("{prefix}{number}"),
+    }
+}
+
+/// The defence, physical damage, elemental damage and speed lines of the sections, as `new` says.
+fn rewrite_properties(sections: &mut [Vec<String>], old: &Properties, new: &Properties, mods: &[Mod], runes: &[zenith_core::runes::RuneLine]) {
+    let ranged = |(low, high): (f64, f64)| format!("{low:.0}-{high:.0}");
+    let single: [(&str, Option<String>, Option<String>); 5] = [
+        ("Armour: ", old.armour.map(|v| v.to_string()), new.armour.map(|v| v.to_string())),
+        ("Evasion Rating: ", old.evasion.map(|v| v.to_string()), new.evasion.map(|v| v.to_string())),
+        ("Energy Shield: ", old.energy_shield.map(|v| v.to_string()), new.energy_shield.map(|v| v.to_string())),
+        ("Physical Damage: ", old.physical.map(ranged), new.physical.map(ranged)),
+        ("Attacks per Second: ", old.attacks_per_second.map(|v| format!("{v:.2}")), new.attacks_per_second.map(|v| format!("{v:.2}"))),
+    ];
+    for lines in sections.iter_mut() {
+        for line in lines.iter_mut() {
+            for (prefix, was, now) in &single {
+                if let (true, Some(was), Some(now)) = (line.starts_with(prefix), was, now) {
+                    if was != now {
+                        *line = with_number(line, prefix, now);
+                    }
+                }
+            }
+        }
+    }
+    if old.elemental == new.elemental {
+        return;
+    }
+    let element_of = |line: &str| ELEMENTS.iter().copied().find(|el| line.starts_with(&format!("{el} Damage: ")));
+    let Some(at) = sections.iter().position(|lines| lines.iter().any(|line| element_of(line).is_some()) || lines.iter().any(|line| line.starts_with("Physical Damage: "))) else { return };
+    let existing: Vec<(&str, String)> = sections[at].iter().filter_map(|line| element_of(line).map(|el| (el, line.clone()))).collect();
+    // Which element each new range is: the same ones when the count holds, else the elements the
+    // item's own mods and the chosen runes name, in the game's order.
+    let names: Vec<&str> = if existing.len() == new.elemental.len() {
+        existing.iter().map(|(el, _)| *el).collect()
+    } else {
+        let texts = mods.iter().filter(|m| m.kind != ModKind::Rune).flat_map(|m| m.lines.iter().map(|line| line.template.clone())).chain(runes.iter().map(|line| line.text.clone())).collect::<Vec<_>>();
+        let wanted: Vec<&str> = ELEMENTS.iter().copied().filter(|el| texts.iter().any(|text| text == &format!("Adds # to # {el} Damage"))).collect();
+        if wanted.len() != new.elemental.len() {
+            return;
+        }
+        wanted
+    };
+    let rebuilt: Vec<String> = names
+        .iter()
+        .zip(&new.elemental)
+        .map(|(el, range)| match existing.iter().find(|(old_el, _)| old_el == el) {
+            Some((_, line)) => with_number(line, &format!("{el} Damage: "), &ranged(*range)),
+            None => format!("{el} Damage: {} ({})", ranged(*range), el.to_lowercase()),
+        })
+        .collect();
+    let lines = &mut sections[at];
+    let first = lines.iter().position(|line| element_of(line).is_some());
+    lines.retain(|line| element_of(line).is_none());
+    let place = first
+        .or_else(|| lines.iter().rposition(|line| line.starts_with("Physical Damage: ")).map(|p| p + 1))
+        .unwrap_or(lines.len())
+        .min(lines.len());
+    lines.splice(place..place, rebuilt);
 }
 
 /// The "Base percentile" row of a piece of armour, switched off, last of the filters (the rows list the properties first): where

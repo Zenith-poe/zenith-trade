@@ -149,8 +149,7 @@ impl Options {
 /// The rune sockets a base of this class normally has at most: two on a body armour and on every
 /// two-handed weapon, one on the other classes. More comes from a corruption.
 pub fn normal_rune_sockets(class: &str) -> u32 {
-    const TWO: [&str; 9] = ["Body Armours", "Two Hand Swords", "Two Hand Axes", "Two Hand Maces", "Quarterstaves", "Staves", "Bows", "Crossbows", "Talismans"];
-    if TWO.contains(&class) { 2 } else { 1 }
+    zenith_core::runes::normal_sockets(class)
 }
 
 /// What a piece of gear is priced as.
@@ -263,8 +262,36 @@ pub struct Check {
     pub loot: Option<Loot>,
     /// The settings let a map be priced on the bulk exchange: without it there is no Bulk chip.
     pub bulk_allowed: bool,
+    /// The rune sockets of a PoE 2 weapon or armour, empty ones included; `None` when it has none.
+    pub runes: Option<RuneSlots>,
     /// The filters as the item was read: what pricing it as an item starts from.
     defaults: Vec<Filter>,
+    /// The item as copied, when `item` is a rewrite of it with other runes; `None` when `item` is the copy.
+    pub copied: Option<Item>,
+}
+
+/// What one rune socket holds.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Slot {
+    Empty,
+    /// A socketable of `zenith_data::runes()`, by its index.
+    Rune(usize),
+    /// Lines no known socketable explains, as written.
+    Unknown(Vec<String>),
+}
+
+/// The rune sockets of a PoE 2 item: what the copied item holds, what the player put in, and the
+/// picker's state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuneSlots {
+    /// As copied: the filled sockets first, then the empty ones.
+    pub original: Vec<Slot>,
+    /// As the player set them; the same length as `original`.
+    pub chosen: Vec<Slot>,
+    /// The socket whose picker is open.
+    pub open: Option<usize>,
+    /// The picker's tab.
+    pub tab: zenith_core::runes::RuneTab,
 }
 
 /// The drops of a boss: its name and what it drops, with the chaos price of each.
@@ -314,6 +341,8 @@ impl Check {
             candidates_open: false,
             loot: None,
             bulk_allowed: false,
+            runes: None,
+            copied: None,
             item,
             rows,
             filters,
@@ -412,6 +441,11 @@ impl Check {
         for filter in self.filters.iter_mut().chain(self.defaults.iter_mut()) {
             filter.min = filter.min.map(|min| slack.lower(min));
         }
+    }
+
+    /// The filters as the item was read.
+    pub(crate) fn defaults(&self) -> &[Filter] {
+        &self.defaults
     }
 
     /// The same item read with the same data: the same rows, and the same filters to start from.
@@ -1027,6 +1061,16 @@ pub enum Action {
     SetQuality(Option<u32>),
     SetLinks(Option<u32>),
     SetRuneSockets(Option<u32>),
+    /// Opens the rune picker of the socket at this place, or closes it.
+    OpenSocket(Option<usize>),
+    /// The rune picker shows this tab.
+    RuneTab(zenith_core::runes::RuneTab),
+    /// The socket at this place gets the socketable at this index of `zenith_data::runes()`, or
+    /// is emptied.
+    SetSocket(usize, Option<usize>),
+    /// The socketable at this index of `zenith_data::runes()` is the one offered first for items
+    /// of this check's class from now on: a setting, saved.
+    FavouriteRune(usize),
     ToggleInfluence(Influence),
     ToggleMirrored,
     ToggleSplit,
@@ -1083,6 +1127,18 @@ pub fn apply(check: &mut Check, action: &Action) -> Effect {
     match *action {
         // The tags of a map are the map view's: a check has nothing to do for them.
         Action::MapTag(..) => {}
+        // The runes need the data and the settings: see `state::set_socket`.
+        Action::OpenSocket(socket) => {
+            if let Some(runes) = &mut check.runes {
+                runes.open = socket.filter(|at| *at < runes.chosen.len());
+            }
+        }
+        Action::RuneTab(tab) => {
+            if let Some(runes) = &mut check.runes {
+                runes.tab = tab;
+            }
+        }
+        Action::SetSocket(..) | Action::FavouriteRune(_) => {}
         Action::ExcludeFilter(index) => {
             if check.can_exclude(index) && !check.excluded(index) {
                 check.not.push(index);
