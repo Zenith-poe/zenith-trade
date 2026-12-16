@@ -1451,6 +1451,19 @@ fn act(action: Action, budget: Budget) {
         }
         return;
     }
+    if action == Action::ToggleRate {
+        let config = {
+            let mut config = CONFIG.lock().unwrap();
+            config.rate_in_chaos = !config.rate_in_chaos;
+            *config
+        };
+        log!("divine rate in {}", if config.rate_in_chaos { "chaos" } else { "the base orb" });
+        save_config(config);
+        if let Some(ctx) = CTX.get() {
+            ctx.request_repaint();
+        }
+        return;
+    }
     if matches!(action, Action::Launch(_) | Action::RunSearch(_) | Action::EditSearches | Action::UpdateLine) {
         act_menu(action);
         return;

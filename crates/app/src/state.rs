@@ -187,6 +187,19 @@ fn read_with(text: &str, game: Game, pack: Option<&Pack>, pins: &Config, cover: 
     let mods = if map { one_line_implicits(mods) } else { mods };
     let local = local_of_for(game, &item.class);
     let stats = pack.map(|pack| &pack.stats);
+    // Each line of a hybrid mod of PoE 2 is asked for as its own stat. The stats that only the
+    // lesser half of a hybrid gives start off, whatever its tier.
+    let (mods, fillers) = match stats.filter(|_| !poe1 && gear && !unique) {
+        Some(stats) => {
+            let pieces = zenith_core::matching::split_hybrids(mods, local, stats);
+            let filler = |m: &Mod, half: bool| half && !m.fractured && zenith_core::matching::is_hybrid_filler(&m.lines[0].template);
+            let ids = |wanted: bool| pieces.iter().filter(|(m, half)| filler(m, *half) == wanted).filter_map(|(m, _)| match_mod(m, local, stats).id).collect::<Vec<_>>();
+            let others = ids(false);
+            let fillers: Vec<String> = ids(true).into_iter().filter(|id| !others.contains(id)).collect();
+            (pieces.into_iter().map(|(m, _)| m).collect(), fillers)
+        }
+        None => (mods, Vec::new()),
+    };
     let props = parse_properties(&item);
 
     let mut filters = Vec::new();
@@ -274,6 +287,9 @@ fn read_with(text: &str, game: Game, pack: Option<&Pack>, pins: &Config, cover: 
             Some(pack) => match pack.categories.get(&item.class) {
                 Some(category) => {
                     filters = default_filters_for(game, &mods, &props, local, &pack.stats);
+                    for filter in filters.iter_mut().filter(|filter| fillers.contains(&filter.id)) {
+                        filter.on = false;
+                    }
                     if item.rarity == Rarity::Magic {
                         all_mods_on(&mut filters, &mods, local, &pack.stats);
                     }

@@ -1,7 +1,20 @@
 ## What's new
 
-- **PoE 2:** the skills a weapon grants are in the search with their level ("Level 19 Unleash"), on from level 19 and one click away below it.
-- **PoE 2:** a normal item is searched among normal listings; turn the "Normal only" chip off to include magic and rare ones.
+**A new item preview.** Hover a listing to see the item: more room, a fine line between mods, and Path of Exile 2 items in that game's own frames. Influence mods (Path of Exile 1) and desecrated mods (Path of Exile 2) stand out on their own ground. Hold Alt for tiers and roll ranges.
+
+<table align="center">
+<tr><th>Path of Exile 1: Shaper item</th><th>Path of Exile 2: desecrated item</th></tr>
+<tr valign="top">
+<td><img src="https://raw.githubusercontent.com/Zenith-poe/zenith-trade/v0.2.6/.github/item-poe1.png" alt="Item preview of a Shaper Vaal Regalia, its two Shaper mods on a red ground" width="360"></td>
+<td><img src="https://raw.githubusercontent.com/Zenith-poe/zenith-trade/v0.2.6/.github/item-poe2.png" alt="Item preview of a Vile Robe in the Path of Exile 2 frame, its desecrated mod on a green ground" width="360"></td>
+</tr>
+</table>
+
+- **PoE 2:** the preview shows the runes in their sockets, what they give, and the skill a weapon grants.
+- **PoE 2:** a mod that gives two stats is searched as two rows, one per stat.
+- **PoE 2:** "Exceptional" bases are recognised, and weapons and armour above 20% quality are searched with their quality.
+- **Uniques:** while the trade site makes you wait, the cached poe.ninja price stays on screen.
+- The exchange rate at the top right remembers what you picked (divine or chaos).
 
 ## Install
 

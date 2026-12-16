@@ -99,7 +99,12 @@ pub fn is_stackable(item: &Item, list: Option<&PriceList>) -> bool {
 /// has no price but still carries the divine rate.
 pub fn quote_of(item: &Item, list: Option<&PriceList>) -> Option<Quote> {
     let list = list?;
-    let found = list.find(name_of(item));
+    let mut found = list.find(name_of(item));
+    // The list of PoE 2 has a line per base of a unique: a Runemastered one can be worth two
+    // hundred times the plain one, so only the line of the very base is its price.
+    if item.game == zenith_core::Game::Poe2 && item.rarity == Rarity::Unique {
+        found.retain(|price| price.variant.as_deref().is_none_or(|base| base == item.base));
+    }
     let each = found.iter().map(|price| price.chaos).fold(None, |range: Option<(f64, f64)>, chaos| {
         Some(range.map_or((chaos, chaos), |(low, high)| (low.min(chaos), high.max(chaos))))
     });

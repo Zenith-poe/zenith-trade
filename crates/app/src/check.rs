@@ -125,8 +125,8 @@ impl Options {
             base: item.rarity != Rarity::Unique && (item.class == "Maps" || zenith_data::category_for(item.game, &item.class).is_some()),
             // A gem asks for the level and the quality it has.
             item_level: if item.rarity == Rarity::Gem { gem_level(item) } else { None },
-            // A gem and a unique ask for the quality they have.
-            quality: if matches!(item.rarity, Rarity::Gem | Rarity::Unique) { item.quality.filter(|quality| *quality > 0) } else { None },
+            // A gem and a unique ask for the quality they have, and so does an exceptional base.
+            quality: if matches!(item.rarity, Rarity::Gem | Rarity::Unique) { item.quality.filter(|quality| *quality > 0) } else { exceptional_quality(item) },
             links: None,
             rune_sockets: parse_properties(item).rune_sockets.filter(|sockets| *sockets > normal_rune_sockets(&item.class)),
             corrupted: Some(item.corrupted),
@@ -151,8 +151,15 @@ impl Options {
     }
 }
 
+/// The quality of a PoE 2 weapon or armour above the 20% that currency gives: the base dropped
+/// with it, and is worth more for it.
+fn exceptional_quality(item: &Item) -> Option<u32> {
+    let gear = item.game == Game::Poe2 && zenith_data::category_for(item.game, &item.class).is_some_and(|category| category.starts_with("weapon.") || category.starts_with("armour."));
+    item.quality.filter(|quality| gear && *quality > zenith_core::props::TRADE_QUALITY)
+}
+
 /// The rune sockets a base of this class normally has at most: two on a body armour and on every
-/// two-handed weapon, one on the other classes. More comes from a corruption.
+/// two-handed weapon, one on the other classes. More comes from an exceptional base or a corruption.
 pub fn normal_rune_sockets(class: &str) -> u32 {
     zenith_core::runes::normal_sockets(class)
 }
@@ -1071,6 +1078,8 @@ pub enum Action {
     /// The "Items" switch: hovering a listing shows its item beside the panel. A setting of the
     /// panel, saved, not of the check.
     ToggleItemCards,
+    /// The divine rate of the header in chaos or in exalted: a setting, saved at once.
+    ToggleRate,
     SetItemLevel(Option<u32>),
     SetQuality(Option<u32>),
     SetLinks(Option<u32>),
@@ -1221,7 +1230,7 @@ pub fn apply(check: &mut Check, action: &Action) -> Effect {
             })
         }
         Action::ToggleHidden => check.reveal = !check.reveal,
-        Action::ToggleItemCards => {}
+        Action::ToggleItemCards | Action::ToggleRate => {}
         Action::ToggleBase => {
             // Only a base the site knows can be asked for.
             if matches!(&check.plan, Plan::Gear { base: Some(_), .. } | Plan::Exact { base: Some(_), .. }) {

@@ -7,11 +7,16 @@
 //! text colours); the text is the game's Fontin SmallCaps once it is fetched (see fontin.rs), else the panel's
 //! own font set in small capitals.
 //!
+//! The body is airy: the sockets, the item level and the requirements read as one quiet group, and
+//! a faint line that fades at its ends sits between two mods. An item of PoE 2 wears that game's
+//! frames and separators.
+//!
 //! The art is the game's (see THIRD_PARTY_NOTICES), in `assets/game-ui/`, built into the program.
 
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 use eframe::egui::{Color32, Rect, Shape, TextureId, TextureOptions, pos2, text::LayoutJob, vec2};
+use zenith_core::Game;
 use zenith_trade::client::{Affix, ListedItem, ListedMod, ListedModKind, ListedRarity};
 
 use super::{F, Pen, SHADOW, Txt};
@@ -28,16 +33,23 @@ const SMALL: f32 = 0.8;
 const HEAD_SIZE: f32 = 11.5;
 const HEAD_LINE: f32 = 15.0;
 const PAD_X: f32 = 12.0;
-const MOD_GAP: f32 = 4.0;
+/// The room a faint line between two mods takes, and how wide it is.
+const RULE_H: f32 = 9.0;
+const RULE_W: f32 = 230.0;
+/// The quiet line: item level and requirements.
+const QUIET_SIZE: f32 = 12.5;
 /// The separator art is 221 by 8.
 const SEP: (f32, f32) = (221.0, 8.0);
-const SEP_MARGIN: f32 = 3.0;
+const SEP_MARGIN: f32 = 4.0;
 /// The sockets' frame: its height, the circle's diameter, the link's length, the gap between groups.
 const SOCKET_BOX: f32 = 22.0;
 const SOCKET_D: f32 = 11.0;
 const SOCKET_LINK: f32 = 5.0;
 const SOCKET_GAP: f32 = 8.0;
 const SOCKET_PAD: f32 = 9.0;
+/// PoE 2: a rune's picture and the gap between two sockets.
+const RUNE_D: f32 = 30.0;
+const RUNE_GAP: f32 = 8.0;
 
 /// The advanced look is forced on (a render, `--alt`), whatever the keyboard says.
 pub static FORCE_ADVANCED: AtomicBool = AtomicBool::new(false);
@@ -104,9 +116,46 @@ const ART: [(&str, &[u8]); 30] = [
     ("redeemer", include_bytes!("../../assets/game-ui/redeemer-symbol.png")),
     ("warlord", include_bytes!("../../assets/game-ui/warlord-symbol.png")),
 ];
-const MORE_ART: [(&str, &[u8]); 2] = [
+const MORE_ART: [(&str, &[u8]); 3] = [
+    ("mod-influence", include_bytes!("../../assets/game-ui/mod-influence.png")),
     ("fractured", include_bytes!("../../assets/game-ui/fractured-symbol.png")),
     ("synthesised", include_bytes!("../../assets/game-ui/synthetic-symbol.png")),
+];
+
+/// PoE 2's own frames. Rares and uniques only have the two-line one.
+const POE2_ART: [(&str, &[u8]); 32] = [
+    ("poe2-normalLeft", include_bytes!("../../assets/game-ui/poe2-normal-left.png")),
+    ("poe2-normalMiddle", include_bytes!("../../assets/game-ui/poe2-normal-middle.png")),
+    ("poe2-normalRight", include_bytes!("../../assets/game-ui/poe2-normal-right.png")),
+    ("poe2-magicLeft", include_bytes!("../../assets/game-ui/poe2-magic-left.png")),
+    ("poe2-magicMiddle", include_bytes!("../../assets/game-ui/poe2-magic-middle.png")),
+    ("poe2-magicRight", include_bytes!("../../assets/game-ui/poe2-magic-right.png")),
+    ("poe2-gemLeft", include_bytes!("../../assets/game-ui/poe2-gem-left.png")),
+    ("poe2-gemMiddle", include_bytes!("../../assets/game-ui/poe2-gem-middle.png")),
+    ("poe2-gemRight", include_bytes!("../../assets/game-ui/poe2-gem-right.png")),
+    ("poe2-currencyLeft", include_bytes!("../../assets/game-ui/poe2-currency-left.png")),
+    ("poe2-currencyMiddle", include_bytes!("../../assets/game-ui/poe2-currency-middle.png")),
+    ("poe2-currencyRight", include_bytes!("../../assets/game-ui/poe2-currency-right.png")),
+    ("poe2-rareLeft", include_bytes!("../../assets/game-ui/poe2-double-rare-left.png")),
+    ("poe2-rareMiddle", include_bytes!("../../assets/game-ui/poe2-double-rare-middle.png")),
+    ("poe2-rareRight", include_bytes!("../../assets/game-ui/poe2-double-rare-right.png")),
+    ("poe2-uniqueLeft", include_bytes!("../../assets/game-ui/poe2-double-unique-left.png")),
+    ("poe2-uniqueMiddle", include_bytes!("../../assets/game-ui/poe2-double-unique-middle.png")),
+    ("poe2-uniqueRight", include_bytes!("../../assets/game-ui/poe2-double-unique-right.png")),
+    ("poe2-runic-uniqueLeft", include_bytes!("../../assets/game-ui/poe2-double-runic-unique-left.png")),
+    ("poe2-runic-uniqueMiddle", include_bytes!("../../assets/game-ui/poe2-double-runic-unique-middle.png")),
+    ("poe2-runic-uniqueRight", include_bytes!("../../assets/game-ui/poe2-double-runic-unique-right.png")),
+    ("poe2-runic-normalLeft", include_bytes!("../../assets/game-ui/poe2-runic-normal-left.png")),
+    ("poe2-runic-normalMiddle", include_bytes!("../../assets/game-ui/poe2-runic-normal-middle.png")),
+    ("poe2-runic-normalRight", include_bytes!("../../assets/game-ui/poe2-runic-normal-right.png")),
+    ("poe2-sep-normal", include_bytes!("../../assets/game-ui/poe2-sep-normal.png")),
+    ("poe2-sep-magic", include_bytes!("../../assets/game-ui/poe2-sep-magic.png")),
+    ("poe2-sep-rare", include_bytes!("../../assets/game-ui/poe2-sep-rare.png")),
+    ("poe2-sep-unique", include_bytes!("../../assets/game-ui/poe2-sep-unique.png")),
+    ("poe2-sep-gem", include_bytes!("../../assets/game-ui/poe2-sep-gem.png")),
+    ("poe2-sep-currency", include_bytes!("../../assets/game-ui/poe2-sep-currency.png")),
+    ("desecrated", include_bytes!("../../assets/game-ui/poe2-desecrated.png")),
+    ("mod-desecrated", include_bytes!("../../assets/game-ui/poe2-mod-desecrated.png")),
 ];
 
 /// One piece of art as a texture, decoded the first time it is asked for.
@@ -116,7 +165,7 @@ fn art(pen: &Pen<'_>, name: &str) -> Option<TextureId> {
     if let Some(handle) = pen.ctx.data(|data| data.get_temp::<eframe::egui::TextureHandle>(id)) {
         return Some(handle.id());
     }
-    let bytes = ART.iter().chain(MORE_ART.iter()).find(|(key, _)| *key == name)?.1;
+    let bytes = ART.iter().chain(MORE_ART.iter()).chain(POE2_ART.iter()).find(|(key, _)| *key == name)?.1;
     let image = super::icons::decode(bytes).ok()?;
     let handle = pen.ctx.load_texture(format!("game-ui-{name}"), image, TextureOptions::LINEAR);
     let texture = handle.id();
@@ -125,9 +174,50 @@ fn art(pen: &Pen<'_>, name: &str) -> Option<TextureId> {
 }
 
 fn image(pen: &Pen<'_>, texture: Option<TextureId>, rect: Rect, u: f32) {
+    tinted(pen, texture, rect, u, Color32::WHITE);
+}
+
+fn tinted(pen: &Pen<'_>, texture: Option<TextureId>, rect: Rect, u: f32, tint: Color32) {
     if let Some(texture) = texture {
-        pen.add(Shape::image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(u, 1.0)), Color32::WHITE));
+        pen.add(Shape::image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(u, 1.0)), tint));
     }
+}
+
+/// The ground a special mod lies on: the art and its tint.
+type Ground = (&'static str, Color32);
+
+/// Desecrated mods have the game's own ground. An influence's mods (PoE 1) get one in the colour
+/// of its symbol: the game names them after the influence.
+fn ground(item: &ListedItem, m: &ListedMod) -> Option<Ground> {
+    if m.kind == ListedModKind::Desecrated {
+        return Some(("mod-desecrated", Color32::WHITE));
+    }
+    let (key, tint) = match m.name.as_str() {
+        "The Shaper's" | "of Shaping" => ("shaper", Color32::from_rgb(0xff, 0x5a, 0x40)),
+        "The Elder's" | "of the Elder" => ("elder", Color32::from_rgb(0x86, 0x94, 0xf0)),
+        "Crusader's" | "of the Crusade" => ("crusader", Color32::from_rgb(0xf0, 0x60, 0x70)),
+        "Hunter's" | "of the Hunt" => ("hunter", Color32::from_rgb(0xb8, 0xcc, 0x66)),
+        "Redeemer's" | "of Redemption" => ("redeemer", Color32::from_rgb(0xc0, 0xbe, 0xe8)),
+        "Warlord's" | "of the Conquest" => ("warlord", Color32::from_rgb(0xf0, 0xbc, 0x58)),
+        _ => return None,
+    };
+    item.influences.iter().any(|influence| influence == key).then_some(("mod-influence", tint))
+}
+
+/// The faint line between two mods, centred on `mid`, clear at both ends.
+fn rule(pen: &Pen<'_>, mid: f32, y: f32) {
+    let row = pen.r(mid - RULE_W / 2.0, y, RULE_W, 0.0);
+    let (ink, clear) = (Color32::from_white_alpha(62), Color32::TRANSPARENT);
+    let mut mesh = eframe::egui::Mesh::default();
+    for (x, colour) in [(row.left(), clear), (row.center().x, ink), (row.right(), clear)] {
+        mesh.colored_vertex(pos2(x, row.top()), colour);
+        mesh.colored_vertex(pos2(x, row.top() + pen.hair), colour);
+    }
+    for at in [0, 2] {
+        mesh.add_triangle(at, at + 1, at + 2);
+        mesh.add_triangle(at + 1, at + 2, at + 3);
+    }
+    pen.add(Shape::mesh(mesh));
 }
 
 /// Fontin SmallCaps sets a little smaller than the panel's font in fake small capitals.
@@ -223,6 +313,7 @@ pub fn header(m: &ListedMod) -> Option<String> {
     let mut text = match m.kind {
         ListedModKind::Crafted => format!("Crafted {side}"),
         ListedModKind::Fractured => format!("Fractured {side}"),
+        ListedModKind::Desecrated => format!("Desecrated {side}"),
         _ => side.to_owned(),
     };
     if let Some(tier) = m.tier {
@@ -260,14 +351,45 @@ fn requirement_runs(text: &str) -> Vec<(String, Color32)> {
     runs
 }
 
+/// A rune socket of PoE 2.
+enum RuneSocket {
+    Empty,
+    /// Filled, the site does not say with what.
+    Filled,
+    /// The rune's name and the address of its picture.
+    Rune(String, String),
+}
+
+fn rune_sockets(item: &ListedItem) -> Vec<RuneSocket> {
+    let letters = item.sockets.split([' ', '-']).filter(|letter| !letter.is_empty());
+    letters
+        .enumerate()
+        .map(|(at, letter)| match item.runes.iter().find(|rune| rune.socket == at) {
+            Some(rune) => {
+                // The address the panel's own rune row uses, so that one picture serves both.
+                let known = zenith_data::runes().iter().find(|def| def.name == rune.name);
+                RuneSocket::Rune(rune.name.clone(), known.map_or_else(|| rune.icon.clone(), |def| def.icon.clone()))
+            }
+            None if letter == "O" => RuneSocket::Filled,
+            None => RuneSocket::Empty,
+        })
+        .collect()
+}
+
 /// A line of the card: its runs, or the small header over a mod.
 enum Line {
     Runs(Vec<(String, Color32)>),
-    Wrapped(Txt),
+    /// A mod's text, broken to the card's width, and the ground it lies on.
+    Mod(Vec<Txt>, Option<Ground>),
+    /// The item level and the requirements, smaller.
+    Quiet(Vec<(String, Color32)>),
     Head(Txt),
     /// The sockets, "R-G-B B", in their frame.
     Sockets(String),
-    Gap,
+    /// PoE 2: round sockets, each with the rune in it or empty.
+    Runes(Vec<RuneSocket>),
+    /// The faint line between two mods.
+    Rule,
 }
 
 /// A socket's colour from its letter: the game's.
@@ -317,18 +439,38 @@ fn sections(pen: &Pen<'_>, item: &ListedItem, inner: f32, advanced: bool) -> Vec
         })
         .collect();
     sections.push(properties);
-    if !item.requirements.is_empty() {
-        sections.push(vec![Line::Runs(requirement_runs(&item.requirements))]);
+    // The sockets, the item level and the requirements: one quiet group.
+    let mut facts = Vec::new();
+    if !item.sockets.is_empty() && pen.game == Game::Poe2 {
+        facts.push(Line::Runes(rune_sockets(item)));
+    } else if !item.sockets.is_empty() {
+        facts.push(Line::Sockets(item.sockets.clone()));
     }
-    if !item.sockets.is_empty() {
-        sections.push(vec![Line::Sockets(item.sockets.clone())]);
+    let level: Vec<(String, Color32)> =
+        item.item_level.map(|level| vec![("Item Level ".into(), LABEL), (level.to_string(), VALUE)]).unwrap_or_default();
+    let needs = if item.requirements.is_empty() { Vec::new() } else { requirement_runs(&item.requirements) };
+    if level.is_empty() || needs.is_empty() {
+        facts.extend([level, needs].into_iter().filter(|runs| !runs.is_empty()).map(Line::Quiet));
+    } else {
+        let mut joined = level.clone();
+        joined.push(("  \u{b7}  ".into(), LABEL));
+        joined.extend(needs.iter().cloned());
+        let runs: Vec<(&str, Color32)> = joined.iter().map(|(text, colour)| (text.as_str(), *colour)).collect();
+        if caps(pen, &runs, F::T500, QUIET_SIZE).w <= inner {
+            facts.push(Line::Quiet(joined));
+        } else {
+            facts.extend([Line::Quiet(level), Line::Quiet(needs)]);
+        }
     }
-    if let Some(level) = item.item_level {
-        sections.push(vec![Line::Runs(vec![("Item Level: ".into(), LABEL), (level.to_string(), VALUE)])]);
-    }
+    sections.push(facts);
+    let granted = item.granted.iter().map(|skill| {
+        let text = if skill.label.is_empty() { skill.value.clone() } else { format!("{}: {}", skill.label, skill.value) };
+        Line::Mod(wrap(pen, &text, MOD, SIZE, inner), None)
+    });
+    sections.push(granted.collect());
     for (at, block) in item.blocks.iter().enumerate() {
         let colour_of = |kind: ListedModKind| match kind {
-            ListedModKind::Enchant | ListedModKind::Crafted => CRAFTED,
+            ListedModKind::Enchant | ListedModKind::Crafted | ListedModKind::Rune => CRAFTED,
             ListedModKind::Fractured => FRACTURED,
             _ => MOD,
         };
@@ -344,8 +486,12 @@ fn sections(pen: &Pen<'_>, item: &ListedItem, inner: f32, advanced: bool) -> Vec
                 }
             };
             for text in shown {
-                let kind = block.iter().find(|m| m.lines.contains(text)).or(block.first()).map_or(ListedModKind::Explicit, |m| m.kind);
-                lines.extend(wrap(pen, text, colour_of(kind), SIZE, inner).into_iter().map(Line::Wrapped));
+                let owner = block.iter().find(|m| m.lines.contains(text));
+                let kind = owner.or(block.first()).map_or(ListedModKind::Explicit, |m| m.kind);
+                if !lines.is_empty() {
+                    lines.push(Line::Rule);
+                }
+                lines.push(Line::Mod(wrap(pen, text, colour_of(kind), SIZE, inner), owner.and_then(|m| ground(item, m))));
             }
             sections.push(lines);
             continue;
@@ -375,15 +521,15 @@ fn sections(pen: &Pen<'_>, item: &ListedItem, inner: f32, advanced: bool) -> Vec
                 sections.push(std::mem::take(&mut lines));
             }
             prev_side = m.affix;
-            if index > 0 && head.is_none() {
-                lines.push(Line::Gap);
+            if index > 0 && matches!(lines.last(), Some(Line::Mod(..))) {
+                lines.push(Line::Rule);
             }
             if let Some(head) = head {
                 lines.extend(wrap_with(pen, &head, HEAD, F::T400, HEAD_SIZE, inner).into_iter().map(Line::Head));
             }
             let colour = colour_of(m.kind);
             for text in m.ranged_lines() {
-                lines.extend(wrap(pen, &text, colour, SIZE, inner).into_iter().map(Line::Wrapped));
+                lines.push(Line::Mod(wrap(pen, &text, colour, SIZE, inner), ground(item, m)));
             }
         }
         sections.push(lines);
@@ -417,7 +563,7 @@ pub(super) fn draw(pen: &Pen<'_>, item: &ListedItem, x: f32, y: f32, advanced: b
     let (_, edge, _) = colours(item.rarity);
     let frame = pen.r(x, y, CARD_W, h);
     pen.add(Shape::rect_filled(frame.translate(vec2(0.0, SHADOW)), 4, Color32::from_rgba_unmultiplied(4, 7, 16, 179)));
-    pen.add(Shape::rect_filled(frame, 2, Color32::from_rgba_unmultiplied(0, 0, 0, 230)));
+    pen.add(Shape::rect_filled(frame, 2, Color32::from_rgba_unmultiplied(5, 5, 7, 246)));
     let border = edge.lerp_to_gamma(Color32::BLACK, 0.4);
     pen.boxed(frame, 2, Color32::TRANSPARENT, border);
     lay(pen, item, x, y, advanced)
@@ -427,21 +573,42 @@ pub(super) fn draw(pen: &Pen<'_>, item: &ListedItem, x: f32, y: f32, advanced: b
 fn lay(pen: &Pen<'_>, item: &ListedItem, x: f32, y: f32, advanced: bool) -> f32 {
     let (name_colour, edge, band) = colours(item.rarity);
     let named = matches!(item.rarity, ListedRarity::Rare | ListedRarity::Unique) && !item.name.is_empty() && !item.base.is_empty();
-    let plate_h = if named { 54.0 } else { 34.0 };
+    let poe2 = pen.game == Game::Poe2;
+    let plate_h = match (poe2, named) {
+        (true, true) => 62.0,
+        (true, false) => 40.0,
+        (false, true) => 54.0,
+        (false, false) => 34.0,
+    };
     let w = CARD_W;
 
     // ---- the plate: the tint, then the art's left cap, tiled middle and right cap ----
     pen.fill(x + 1.0, y + 1.0, w - 2.0, plate_h - 1.0, 0, band);
-    let stem = match item.rarity {
-        ListedRarity::Normal => Some("White"),
-        ListedRarity::Magic => Some("Magic"),
-        ListedRarity::Rare => Some(if named { "Rare" } else { "RareSingleLine" }),
-        ListedRarity::Unique => Some(if named { "Unique" } else { "UniqueSingleLine" }),
-        _ => None,
+    // PoE 2 names a runeforged or runemastered base with that word first and frames it in blue.
+    let runic = ["Runeforged ", "Runemastered "].iter().any(|word| item.base.starts_with(word));
+    let stem = match (poe2, item.rarity) {
+        (true, ListedRarity::Normal) if runic => Some("poe2-runic-normal"),
+        (true, ListedRarity::Normal | ListedRarity::Other) => Some("poe2-normal"),
+        (true, ListedRarity::Magic) => Some("poe2-magic"),
+        (true, ListedRarity::Rare) => Some("poe2-rare"),
+        (true, ListedRarity::Unique) if runic => Some("poe2-runic-unique"),
+        (true, ListedRarity::Unique) => Some("poe2-unique"),
+        (true, ListedRarity::Gem) => Some("poe2-gem"),
+        (true, ListedRarity::Currency) => Some("poe2-currency"),
+        (false, ListedRarity::Normal) => Some("White"),
+        (false, ListedRarity::Magic) => Some("Magic"),
+        (false, ListedRarity::Rare) => Some(if named { "Rare" } else { "RareSingleLine" }),
+        (false, ListedRarity::Unique) => Some(if named { "Unique" } else { "UniqueSingleLine" }),
+        (false, _) => None,
     };
     match stem {
         Some(stem) => {
-            let (art_w, art_h) = if named { (70.0, 87.0) } else { (46.0, 54.0) };
+            let (art_w, art_h) = match (poe2, matches!(item.rarity, ListedRarity::Rare | ListedRarity::Unique)) {
+                (true, true) => (71.0, 88.0),
+                (true, false) => (47.0, 55.0),
+                (false, _) if named => (70.0, 87.0),
+                (false, _) => (46.0, 54.0),
+            };
             let cap = art_w * plate_h / art_h;
             let (left, right) = (x + 1.0, x + w - 1.0);
             image(pen, art(pen, &format!("{stem}Left")), pen.r(left, y + 1.0, cap, plate_h - 1.0), 1.0);
@@ -460,6 +627,9 @@ fn lay(pen: &Pen<'_>, item: &ListedItem, x: f32, y: f32, advanced: bool) -> f32 
     let mut symbols: Vec<&str> = item.influences.iter().map(String::as_str).filter(|key| matches!(*key, "shaper" | "elder" | "crusader" | "hunter" | "redeemer" | "warlord")).collect();
     if symbols.is_empty() && item.fractured {
         symbols.push("fractured");
+    }
+    if symbols.is_empty() && item.blocks.iter().flatten().any(|m| m.kind == ListedModKind::Desecrated) {
+        symbols.push("desecrated");
     }
     if symbols.is_empty() && item.synthesised {
         symbols.push("synthesised");
@@ -485,9 +655,10 @@ fn lay(pen: &Pen<'_>, item: &ListedItem, x: f32, y: f32, advanced: bool) -> f32 
 
     // ---- the body ----
     let inner = w - 2.0 * PAD_X;
-    let mut at = y + plate_h + 6.0;
+    let mut at = y + plate_h + 8.0;
     let sep = art(pen, &format!(
-        "sep-{}",
+        "{}sep-{}",
+        if poe2 { "poe2-" } else { "" },
         match item.rarity {
             ListedRarity::Normal | ListedRarity::Other => "normal",
             ListedRarity::Magic => "magic",
@@ -512,9 +683,21 @@ fn lay(pen: &Pen<'_>, item: &ListedItem, x: f32, y: f32, advanced: bool) -> f32 
                     pen.draw(&t, x + (w - t.w) / 2.0, at + bl(pen, SIZE, LINE));
                     at += LINE;
                 }
-                Line::Wrapped(t) => {
-                    pen.draw(&t, x + (w - t.w) / 2.0, at + bl(pen, SIZE, LINE));
+                Line::Quiet(runs) => {
+                    let runs: Vec<(&str, Color32)> = runs.iter().map(|(text, colour)| (text.as_str(), *colour)).collect();
+                    let t = caps(pen, &runs, F::T500, QUIET_SIZE);
+                    pen.draw(&t, x + (w - t.w) / 2.0, at + bl(pen, QUIET_SIZE, LINE));
                     at += LINE;
+                }
+                Line::Mod(texts, ground) => {
+                    if let Some((name, tint)) = ground {
+                        let room = pen.r(x + 6.0, at - 1.0, w - 12.0, texts.len() as f32 * LINE + 4.0);
+                        tinted(pen, art(pen, name), room, 1.0, tint);
+                    }
+                    for t in texts {
+                        pen.draw(&t, x + (w - t.w) / 2.0, at + bl(pen, SIZE, LINE));
+                        at += LINE;
+                    }
                 }
                 Line::Head(t) => {
                     at += 2.0;
@@ -548,9 +731,29 @@ fn lay(pen: &Pen<'_>, item: &ListedItem, x: f32, y: f32, advanced: bool) -> f32 
                     }
                     at += SOCKET_BOX + 4.0;
                 }
-                Line::Gap => at += MOD_GAP,
+                Line::Runes(sockets) => {
+                    let row = sockets.len() as f32 * (RUNE_D + RUNE_GAP) - RUNE_GAP;
+                    let mut left = x + (w - row) / 2.0;
+                    for socket in sockets {
+                        let square = pen.r(left, at + 1.0, RUNE_D, RUNE_D);
+                        super::empty_socket(pen, square.center(), RUNE_D / 2.0 - 1.0);
+                        match socket {
+                            RuneSocket::Empty => {}
+                            RuneSocket::Filled => pen.add(Shape::circle_filled(square.center(), RUNE_D / 2.0 - 7.0, Color32::from_rgb(0x6f, 0x8f, 0xb8))),
+                            // Measuring must not start a download.
+                            RuneSocket::Rune(name, url) if pen.p.is_some() => super::socketable_picture(pen, &name, &url, square),
+                            RuneSocket::Rune(..) => {}
+                        }
+                        left += RUNE_D + RUNE_GAP;
+                    }
+                    at += RUNE_D + 5.0;
+                }
+                Line::Rule => {
+                    rule(pen, x + w / 2.0, at + RULE_H / 2.0);
+                    at += RULE_H;
+                }
             }
         }
     }
-    at + 8.0 - y
+    at + 10.0 - y
 }

@@ -73,8 +73,13 @@ pub struct ListedItem {
     pub properties: Vec<ListedProperty>,
     /// "Level 68, 112 Int": the requirement line as the game writes it, or empty.
     pub requirements: String,
-    /// The sockets as the game groups them: "R-G-B B", or empty.
+    /// PoE 2: the skills the item grants ("Grants Skill: Level 19 Spark").
+    pub granted: Vec<ListedProperty>,
+    /// The sockets as the game groups them: "R-G-B B", or empty. PoE 2: "O" for a socket with a
+    /// rune in it, "o" for an empty one.
     pub sockets: String,
+    /// PoE 2: what sits in the sockets.
+    pub runes: Vec<ListedRune>,
     /// The mod blocks in the tooltip's order, each one drawn after a separator.
     pub blocks: Vec<Vec<ListedMod>>,
     /// The same blocks as the game draws them without Alt: each block's lines in the site's own
@@ -209,8 +214,22 @@ pub enum ListedModKind {
     #[default]
     Explicit,
     Crafted,
+    /// PoE 2: what the socketed runes give.
+    Rune,
+    /// PoE 2: a mod revealed at the Well of Souls.
+    Desecrated,
     /// Veiled, scourge, crucible and other lines the game draws apart.
     Other,
+}
+
+/// A rune, soul core or idol in a socket of a PoE 2 item.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListedRune {
+    /// The socket it is in, from 0.
+    pub socket: usize,
+    pub name: String,
+    /// The address of its picture, or empty.
+    pub icon: String,
 }
 
 impl Listing {
@@ -609,10 +628,30 @@ fn item_of(entry: &Value) -> Option<Box<ListedItem>> {
             .map(|lines| lines.iter().filter_map(property_of).collect())
             .unwrap_or_default(),
         requirements: requirements_of(item),
+        granted: item
+            .get("grantedSkills")
+            .and_then(Value::as_array)
+            .map(|lines| lines.iter().filter_map(property_of).collect())
+            .unwrap_or_default(),
         sockets: sockets_of(item),
+        runes: item
+            .get("socketedItems")
+            .and_then(Value::as_array)
+            .map(|runes| runes.iter().enumerate().filter_map(rune_of).collect())
+            .unwrap_or_default(),
         blocks,
         plain,
     }))
+}
+
+/// One socketed item; without a socket number it sits in the socket of its rank.
+fn rune_of((rank, rune): (usize, &Value)) -> Option<ListedRune> {
+    let name = ["typeLine", "baseType"].iter().find_map(|key| rune.get(*key)?.as_str()).map(clean)?;
+    Some(ListedRune {
+        socket: rune.get("socket").and_then(Value::as_u64).and_then(|at| usize::try_from(at).ok()).unwrap_or(rank),
+        name,
+        icon: rune.get("icon").and_then(Value::as_str).unwrap_or_default().to_owned(),
+    })
 }
 
 /// Drops the site's link markup from a text: "[Armour|Armour Rating]" is "Armour Rating" and
@@ -693,6 +732,9 @@ fn sockets_of(item: &Value) -> String {
             (_, Some("I")) => "B",
             (_, Some("G")) => "W",
             (_, Some(other)) => other,
+            _ if socket.get("type").and_then(Value::as_str) == Some("rune") => {
+                if socket.get("item").is_some_and(|rune| !rune.is_null()) { "O" } else { "o" }
+            }
             _ => continue,
         };
         match groups.iter_mut().find(|(id, _)| *id == group) {
@@ -712,7 +754,7 @@ struct ModLine<'a> {
     mods: &'a [Value],
 }
 
-/// The mod blocks in the tooltip's order: enchants, implicits, then fractured, explicit and
+/// The mod blocks in the tooltip's order: enchants, runes, implicits, then fractured, explicit and
 /// crafted together, then the lines the game draws apart.
 fn blocks_of(item: &Value) -> (Vec<Vec<ListedMod>>, Vec<Vec<String>>) {
     let hashes = item.pointer("/extended/hashes");
@@ -727,9 +769,11 @@ fn blocks_of(item: &Value) -> (Vec<Vec<ListedMod>>, Vec<Vec<String>>) {
         }
     };
     push(mod_lines(item, "enchantMods", ListedModKind::Enchant));
+    push(mod_lines(item, "runeMods", ListedModKind::Rune));
     push(mod_lines(item, "implicitMods", ListedModKind::Implicit));
     let mut main = mod_lines(item, "fracturedMods", ListedModKind::Fractured);
     main.extend(mod_lines(item, "explicitMods", ListedModKind::Explicit));
+    main.extend(mod_lines(item, "desecratedMods", ListedModKind::Desecrated));
     main.extend(mod_lines(item, "craftedMods", ListedModKind::Crafted));
     let rank = |kind: ListedModKind| match kind {
         ListedModKind::Fractured => 0,
@@ -765,6 +809,8 @@ fn mod_lines<'a>(item: &'a Value, key: &str, default: ListedModKind) -> Vec<ModL
                 ListedModKind::Fractured
             } else if domain == "crafted" || flag("crafted") {
                 ListedModKind::Crafted
+            } else if domain == "desecrated" || flag("desecrated") {
+                ListedModKind::Desecrated
             } else {
                 default
             };

@@ -204,6 +204,10 @@ pub fn parse_item_for(text: &str, game: Game) -> Result<Item, ParseError> {
     };
     // Either order: `Synthesised Superior …` too.
     let base = if name.is_none() { base.strip_prefix("Superior ").unwrap_or(base) } else { base };
+    // A PoE 2 base dropped with more than 20% quality or one more socket than usual is called
+    // `Exceptional Storm Dagger`. A currency keeps the word: `Exceptional Verisium` is its name.
+    let gear = matches!(rarity, Rarity::Normal | Rarity::Magic | Rarity::Rare | Rarity::Unique);
+    let base = if game == Game::Poe2 && gear { base.strip_prefix("Exceptional ").unwrap_or(base) } else { base };
     // A viscera of the higher tier is called `Greater Eater of Worlds' Head`: no viscera base
     // starts with that word.
     let base = if class == "Viscera" { base.strip_prefix("Greater ").unwrap_or(base) } else { base };

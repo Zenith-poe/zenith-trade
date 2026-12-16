@@ -194,6 +194,39 @@ pub fn match_mod(m: &Mod, local: Local, stats: &Stats) -> Matched {
     }
 }
 
+/// The prefixes and suffixes with each hybrid one cut into a mod per line, when each line is a stat
+/// of its own for the site: `64% increased Physical Damage` and `+130 to Accuracy Rating`, which the
+/// site never asks for together. A mod the site lists as one text stays whole, and so does one with
+/// a line the site does not know or a line nobody asks for at least (a drawback). Each mod comes
+/// with whether it is a part of a hybrid.
+pub fn split_hybrids(mods: Vec<Mod>, local: Local, stats: &Stats) -> Vec<(Mod, bool)> {
+    mods.into_iter()
+        .flat_map(|m| {
+            if m.lines.len() < 2 || !matches!(m.kind, ModKind::Prefix | ModKind::Suffix) {
+                return vec![(m, false)];
+            }
+            let Some(texts) = stats.get(group(&m)) else { return vec![(m, false)] };
+            if find_joined(&m, local, texts).is_some() {
+                return vec![(m, false)];
+            }
+            let mut ids: Vec<String> = Vec::new();
+            for line in &m.lines {
+                match find_text(&line.template, &numbers(line), texts, Place::Whole(local)) {
+                    Some(found) if !ids.contains(&found.id) && found.value.is_none_or(|value| (value < 0.0) == found.lower) => ids.push(found.id),
+                    _ => return vec![(m, false)],
+                }
+            }
+            m.lines.iter().map(|line| (Mod { lines: vec![line.clone()], ..m.clone() }, true)).collect()
+        })
+        .collect()
+}
+
+/// Whether a line is the lesser half of a hybrid mod, there to switch on: it says little of what
+/// the item is worth, or is the price of the other half (`You take +12% of damage from Blocked Hits`).
+pub fn is_hybrid_filler(template: &str) -> bool {
+    matches!(template, "+# to Accuracy Rating" | "+# to Stun Threshold" | "#% increased Light Radius") || template.starts_with("You take ")
+}
+
 /// Whether the value of a property filter is the one the item would have at 20% quality and
 /// not the one it has now: a defence or a physical damage per second of an item under 20%
 /// quality, unless one of its mods takes that number away from the quality. The total damage
@@ -634,16 +667,21 @@ struct Found {
     lower: bool,
 }
 
+/// The lines of a mod as one text of the lists. The site starts the second line of a few with a
+/// space (`Increases and Reductions to\n Cold and Fire Damage in Radius are transformed...`).
+fn find_joined(m: &Mod, local: Local, texts: &Texts) -> Option<Found> {
+    let templates: Vec<&str> = m.lines.iter().map(|line| line.template.as_str()).collect();
+    let all: Vec<Number> = m.lines.iter().flat_map(numbers).collect();
+    ["\n", "\n "].iter().find_map(|between| find_text(&templates.join(between), &all, texts, Place::Whole(local)))
+}
+
 /// The id of a mod, its value and the range of it: the lines as one text, then each line,
 /// then the first line as the start of a longer text.
 fn find_mod(m: &Mod, local: Local, texts: &Texts) -> Option<Found> {
-    if m.lines.len() > 1 {
-        let templates: Vec<&str> = m.lines.iter().map(|line| line.template.as_str()).collect();
-        let all: Vec<Number> = m.lines.iter().flat_map(numbers).collect();
-        let joined = templates.join("\n");
-        if let Some(found) = find_text(&joined, &all, texts, Place::Whole(local)) {
-            return Some(found);
-        }
+    if m.lines.len() > 1
+        && let Some(found) = find_joined(m, local, texts)
+    {
+        return Some(found);
     }
     // Lines of their own stats: the first that is worth having, as `27% reduced Duration` is
     // not and `25% increased effect` is, else the first found.

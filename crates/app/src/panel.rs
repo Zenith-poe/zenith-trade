@@ -877,14 +877,15 @@ pub fn show(ui: &mut egui::Ui, view: &View, face: &Face<'_>, now: i64, beat: f32
             pinned.push(pin.setting);
         }
     }
-    if let Some(rect) = ui.ctx().data(|data| data.get_temp::<Rect>(rate_zone_id())) {
+    // Only a rate that has another currency to be counted in is there to click.
+    let swaps = view.check().and_then(|check| check.result.quote.as_ref()).is_some_and(|quote| quote.chaos.is_some());
+    if let Some(rect) = ui.ctx().data(|data| data.get_temp::<Rect>(rate_zone_id())).filter(|_| swaps) {
         let response = ui.interact(rect, ui.scope_id().with("rate"), egui::Sense::CLICK);
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if response.clicked() {
-            let now = rate_in_chaos(ui.ctx());
-            ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("zenith-rate-chaos"), !now));
+            actions.push(Action::ToggleRate);
         }
     }
     if let Some(chips) = ui.ctx().data(|data| data.get_temp::<Vec<(Rect, String)>>(rune_chips_id())) {
@@ -1061,7 +1062,7 @@ fn lay(
         }
         View::Item(check) => {
             let Outcome { league, listings, loading, problem, .. } = &check.result;
-            let mut y = head(&pen, &frame, &check.item, league.as_deref(), state::rate_text_in(check.result.quote.as_ref(), rate_in_chaos(pen.ctx)).as_deref(), (check.plan == Plan::Stack).then(|| quote::name_of(&check.item)), crate::check::legacy_note(check));
+            let mut y = head(&pen, &frame, &check.item, league.as_deref(), state::rate_text_in(check.result.quote.as_ref(), face.pins.rate_in_chaos).as_deref(), (check.plan == Plan::Stack).then(|| quote::name_of(&check.item)), crate::check::legacy_note(check));
             let searchable = check.searchable();
             if picking {
                 y = picker(&pen, &frame, y, check, &mut touch);
@@ -1085,6 +1086,10 @@ fn lay(
                 if problem.as_deref() == Some(state::NO_LISTINGS) {
                     y = no_listings(&pen, &frame, y + 6.0) + 4.0;
                 } else if let Some(problem) = problem {
+                    // A unique the site would not price has its price of the list meanwhile.
+                    if state::cached_stands(&check.result) && check.result.quote.as_ref().is_some_and(|quote| quote.each.is_some()) {
+                        y = figure(&pen, &frame, y, check, beat, now);
+                    }
                     y = sentence(&pen, &frame, problem, y + 6.0) + 2.0;
                 }
                 // What can be searched again keeps its two ways and its chips: the search may be
@@ -1978,11 +1983,6 @@ fn rarity_colour(rarity: &Rarity) -> Color32 {
 /// Where the header's currency ratio was drawn this frame, for the click that swaps it.
 fn rate_zone_id() -> egui::Id {
     egui::Id::unique("zenith-rate-zone")
-}
-
-/// Whether the header's ratio shows chaos rather than the game's base currency; kept for the session.
-fn rate_in_chaos(ctx: &egui::Context) -> bool {
-    ctx.data(|data| data.get_temp::<bool>(egui::Id::unique("zenith-rate-chaos"))).unwrap_or(false)
 }
 
 /// A small green diamond with a dot in it, for a desecrated mod: shapes only, no art.

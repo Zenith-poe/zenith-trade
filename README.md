@@ -17,6 +17,18 @@ Hover an item, press a key, and a small panel next to the item tells you what it
 - **Choices that stick:** buyout mode, currency, listing age; themes; every key can be changed.
 - **Updates itself** from the releases of this repository.
 
+## Item preview
+
+Hover a listing to see the whole item as the game draws it, in the frames of the game you play. Influence and desecrated mods stand out on their own ground. Hold Alt for tiers and roll ranges.
+
+<table align="center">
+<tr><th>Path of Exile 1: Shaper item</th><th>Path of Exile 2: desecrated item</th></tr>
+<tr valign="top">
+<td><img src=".github/item-poe1.png" alt="Item preview of a Shaper Vaal Regalia, its two Shaper mods on a red ground" width="360"></td>
+<td><img src=".github/item-poe2.png" alt="Item preview of a Vile Robe in the Path of Exile 2 frame, its desecrated mod on a green ground" width="360"></td>
+</tr>
+</table>
+
 ## Path of Exile 2
 
 The same keys and the same panel work in Path of Exile 2. Zenith Trade sees which game is in front and uses its own trade site, league and price list.
@@ -57,8 +69,8 @@ The code is under the [MIT licence](LICENSE).
 Path of Exile, its name, item names and images belong to Grinding Gear Games. All rights reserved by Grinding Gear Games.
 
 - The application icon and the installer image (`crates/app/assets/icon-source.png`, `crates/app/assets/icon-small.png`, `crates/app/assets/zenith.ico`, `installer/splash.png`) were made for Zenith Trade and are covered by the MIT licence like the code.
-- Currency, item and influence icons are not shipped: Zenith Trade downloads them while it runs from the game's content network and from the community wiki, and keeps them in a local cache.
+- Currency and item icons are not shipped: Zenith Trade downloads them while it runs from the game's content network and from the community wiki, and keeps them in a local cache.
 - Prices come from the official trade site and from poe.ninja.
-- The screenshot shows Divine Orb and Chaos Orb icons, © Grinding Gear Games.
+- The item frames, separators and symbols of the item preview (`crates/app/assets/game-ui/`) and the icons in the screenshots are © Grinding Gear Games.
 
 Fan-made. This product isn't affiliated with or endorsed by Grinding Gear Games in any way.

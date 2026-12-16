@@ -26,7 +26,7 @@ use zenith_core::matching::Slack;
 pub const VARIABLE: &str = "ZENITH_CONFIG";
 
 /// The keys of the file that are written from here. Every other key is left as it is.
-const OWN_KEYS: [&str; 11] = ["status", "currency", "listed", "stash_scroll", "map_bulk", "theme", "marker", "league", "league_poe2", "default_min", "item_cards"];
+const OWN_KEYS: [&str; 12] = ["status", "currency", "listed", "stash_scroll", "map_bulk", "theme", "marker", "league", "league_poe2", "default_min", "item_cards", "rate_in_chaos"];
 
 /// How "any" is written for a setting that is pinned to no value at all.
 const ANY: &str = "any";
@@ -85,6 +85,9 @@ pub struct Config {
     /// Hovering a listing shows its item as the game draws it, beside the panel: the "Items"
     /// switch of the listings' header. Off when the file says nothing.
     pub item_cards: bool,
+    /// The divine rate of the header is counted in chaos in PoE 2, in place of exalted: a click on
+    /// the rate swaps the two. Off when the file says nothing.
+    pub rate_in_chaos: bool,
 }
 
 impl Default for Config {
@@ -95,7 +98,7 @@ impl Default for Config {
 
 impl Config {
     /// Nothing pinned, and the stash scroll on: what no file gives.
-    pub const NONE: Self = Self { status: None, currency: None, listed: None, stash_scroll: true, map_bulk: false, theme: Theme::Forge, marker: Marker::Bar, league: None, league_poe2: None, slack: Slack::Exact, item_cards: false };
+    pub const NONE: Self = Self { status: None, currency: None, listed: None, stash_scroll: true, map_bulk: false, theme: Theme::Forge, marker: Marker::Bar, league: None, league_poe2: None, slack: Slack::Exact, item_cards: false, rate_in_chaos: false };
 
     pub fn pinned(&self, setting: Setting) -> bool {
         match setting {
@@ -192,6 +195,9 @@ impl Config {
         }
         if self.item_cards {
             pins.insert("item_cards".into(), Value::Bool(true));
+        }
+        if self.rate_in_chaos {
+            pins.insert("rate_in_chaos".into(), Value::Bool(true));
         }
         let mut text = serde_json::to_string_pretty(&Value::Object(pins)).unwrap_or_else(|_| "{}".into());
         text.push('\n');
@@ -290,6 +296,10 @@ impl Config {
                 // Yes or no; anything else leaves it off.
                 "item_cards" => {
                     config.item_cards = value.as_bool().unwrap_or(false);
+                    value.is_boolean()
+                }
+                "rate_in_chaos" => {
+                    config.rate_in_chaos = value.as_bool().unwrap_or(false);
                     value.is_boolean()
                 }
                 _ => true,
