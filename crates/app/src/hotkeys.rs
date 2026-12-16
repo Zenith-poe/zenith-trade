@@ -130,6 +130,8 @@ pub struct Hotkeys {
     pub commands: Vec<Command>,
     /// Saved searches for the game's search boxes, each on its key when it has one.
     pub searches: Vec<Search>,
+    /// The groups the searches are listed in, in order.
+    pub search_groups: Vec<String>,
 }
 
 /// The program's own key to quit, which is not the player's to give to something else.
@@ -147,7 +149,7 @@ const CRAFT_ODDS: Combo = Combo::ctrl('X');
 
 /// More commands than anyone has keys for: what a file is read up to.
 const MOST_COMMANDS: usize = 48;
-use crate::stashsearch::{MOST_SEARCHES, Search};
+use crate::stashsearch::{FIRST_GROUPS, MOST_SEARCHES, Search, group_name};
 
 impl Default for Hotkeys {
     /// What no `hotkeys` object gives.
@@ -160,6 +162,7 @@ impl Default for Hotkeys {
             craft_odds: Some(CRAFT_ODDS),
             commands: vec![Command { keys: Combo::plain(VK_F1 + 4), text: "/hideout".into(), send: true }],
             searches: Vec::new(),
+            search_groups: FIRST_GROUPS.map(str::to_owned).to_vec(),
         }
     }
 }
@@ -278,6 +281,14 @@ impl Hotkeys {
                 Err(why) => odd.push(format!("searches, entry {}: {why}; left out", index + 1)),
             }
         }
+        let mut search_groups: Vec<String> = match part("search_groups") {
+            Some(Value::Array(names)) => names.iter().filter_map(|name| group_name(name.as_str()?)).collect(),
+            _ => built_in.search_groups.clone(),
+        };
+        // A search never sits in a group that is not listed.
+        search_groups.extend(searches.iter().map(|search: &Search| search.group.clone()).filter(|group| !group.is_empty()));
+        let mut seen = Vec::new();
+        search_groups.retain(|name| !seen.contains(name) && { seen.push(name.clone()); true });
         // Claimed last, so that keys a player gave to a command or a search stay theirs: the
         // built-in Ctrl + X then simply goes.
         let craft_odds = match part("craft_odds") {
@@ -292,7 +303,7 @@ impl Hotkeys {
                 .map_err(|why| odd.push(format!("craft_odds: {why}; there is no Craft odds key")))
                 .ok(),
         };
-        (Self { price_check, wiki, settings, map_mods, craft_odds, commands, searches }, odd)
+        (Self { price_check, wiki, settings, map_mods, craft_odds, commands, searches, search_groups }, odd)
     }
 
     /// The same from the text of the settings file, when there is one that can be read as JSON:
@@ -307,7 +318,7 @@ impl Hotkeys {
         let commands: Vec<Value> =
             self.commands.iter().map(|c| serde_json::json!({ "keys": c.keys.label(), "text": c.text, "send": c.send })).collect();
         let searches: Vec<Value> = self.searches.iter().map(Search::to_value).collect();
-        serde_json::json!({ "price_check": self.price_check.label(), "wiki": self.wiki.map(|w| w.label()), "settings": self.settings.map(|w| w.label()), "map_mods": self.map_mods.map(|w| w.label()), "craft_odds": self.craft_odds.map(|w| w.label()), "commands": commands, "searches": searches })
+        serde_json::json!({ "price_check": self.price_check.label(), "wiki": self.wiki.map(|w| w.label()), "settings": self.settings.map(|w| w.label()), "map_mods": self.map_mods.map(|w| w.label()), "craft_odds": self.craft_odds.map(|w| w.label()), "commands": commands, "searches": searches, "search_groups": self.search_groups })
     }
 
     /// One line for the log: every key and what it does.

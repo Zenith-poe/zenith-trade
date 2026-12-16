@@ -4,7 +4,7 @@
 use crate::item::{Item, Rarity};
 
 /// The properties a map shows, in the words the game copies them with.
-const PROPERTIES: [&str; 16] = [
+const PROPERTIES: [&str; 18] = [
     "Map Tier",
     "Item Quantity",
     "Item Rarity",
@@ -21,6 +21,8 @@ const PROPERTIES: [&str; 16] = [
     "Rare Monsters",
     "Magic Monsters",
     "Waystone Drop Chance",
+    "Monster Rarity",
+    "Monster Effectiveness",
 ];
 
 /// Classes the game gives to maps and to what opens one.
@@ -81,7 +83,7 @@ pub fn parse_map(item: &Item) -> Option<MapInfo> {
             continue;
         }
         let closing = |line: &str| {
-            line.starts_with("Travel to") || line.starts_with("Take this") || line.starts_with("Place into") || line.starts_with("Right click")
+            line.starts_with("Travel to") || line.starts_with("Take this") || line.starts_with("Place into") || line.starts_with("Right click") || line.starts_with("Can be used in")
         };
         let mut in_mod = false;
         for line in section {

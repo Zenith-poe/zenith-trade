@@ -303,6 +303,7 @@ mod hotkeys;
 mod maps;
 mod keys;
 mod launcher;
+mod menu;
 // Some of its items serve only the developer runs: see the `dev` feature.
 #[cfg_attr(not(feature = "dev"), allow(dead_code))]
 mod panel;
@@ -467,6 +468,8 @@ const WM_OUTSIDE_CLICK: u32 = WM_APP + 0x3A3;
 const WM_KEYS_CHANGED: u32 = WM_APP + 0x3A6;
 /// To the main thread: the stash scroll was turned on in the Settings window.
 const WM_STASH_ON: u32 = WM_APP + 0x3A7;
+/// Another window came to the front: the quick menu that stays open goes and comes with the game.
+const WM_FRONT: u32 = WM_APP + 0x3A8;
 
 /// The whole decision. Both are screen coordinates in physical pixels; right and bottom are
 /// exclusive, as in every Win32 rectangle.
@@ -749,7 +752,13 @@ fn stash_thread(ready: std::sync::mpsc::Sender<u32>) {
 fn on_outside_click(seq: u64, at: (i32, i32)) {
     // A click still in the queue from an earlier show must not hide this one.
     if VISIBLE.load(SeqCst) && seq == SHOWS.load(SeqCst) {
-        hide(&format!("left click outside the panel, at {},{}", at.0, at.1));
+        // The saved searches stay until the player closes them, so that one can be clicked after
+        // another between two clicks in the stash. A form that was open goes with the keyboard.
+        if searches_up() {
+            stop_adding();
+            return;
+        }
+        close_panel(&format!("left click outside the panel, at {},{}", at.0, at.1));
     }
 }
 
@@ -932,6 +941,16 @@ fn show(t0: Instant, view: View) {
 
 /// Where the quick menu goes: top centre of the game's window, or of the screen under the cursor.
 fn place_launcher(w: i32, h: i32) -> RECT {
+    let ((x, y), work) = launcher_home(w, h);
+    // Where the player dragged it, as long as it is on this screen.
+    let moved = menu::memory().moved;
+    let x = (x + moved.0).min(work.right - w).max(work.left);
+    let y = (y + moved.1).min(work.bottom - h).max(work.top);
+    RECT { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+/// Its place before any drag, and the work area it stays in.
+fn launcher_home(w: i32, h: i32) -> ((i32, i32), RECT) {
     unsafe {
         let mut cur = POINT::default();
         let _ = GetCursorPos(&mut cur);
@@ -943,17 +962,125 @@ fn place_launcher(w: i32, h: i32) -> RECT {
             let _ = GetWindowRect(window, &mut game);
         }
         let drop = (64.0 * w as f32 / panel::WIDTH).round() as i32;
-        let (x, y) = launcher::anchor((game.left, game.top, game.right), (w, h), drop, (work.left, work.top, work.right, work.bottom));
-        RECT { left: x, top: y, right: x + w, bottom: y + h }
+        (launcher::anchor((game.left, game.top, game.right), (w, h), drop, (work.left, work.top, work.right, work.bottom)), work)
     }
 }
 
 /// The quick menu, shown. The key of the Settings window comes here.
+/// The saved searches come with it when they were left open.
 fn show_launcher(t0: Instant) {
-    show_placed(t0, View::Launcher, true);
+    let view = if menu::memory().open { View::Searches(board()) } else { View::Launcher };
+    show_placed(t0, view, true);
+}
+
+/// The saved searches as the player left them in the game being played.
+fn board() -> menu::Board {
+    menu::Board::open(&current_hotkeys().unwrap_or_default(), copy::last_game())
+}
+
+/// The quick menu is on screen with the saved searches open: it stays until the player closes it.
+fn searches_up() -> bool {
+    VISIBLE.load(SeqCst) && matches!(*VIEW.lock().unwrap(), View::Searches(_))
+}
+
+/// The quick menu is on screen, with the saved searches or without.
+fn menu_up() -> bool {
+    VISIBLE.load(SeqCst) && matches!(*VIEW.lock().unwrap(), View::Launcher | View::Searches(_))
+}
+
+/// The open saved searches gave way to something else (a price, the Settings window, another
+/// program) and come back when that is over.
+static MENU_BACK: AtomicBool = AtomicBool::new(false);
+
+/// Main thread, after the foreground changed: the open saved searches belong to the game, not to
+/// whatever else is in front.
+fn on_front() {
+    if dev::demo() || !READY.load(SeqCst) {
+        return;
+    }
+    match front() {
+        hotkeys::Front::Other if searches_up() => {
+            hide("the game is no longer in front");
+            MENU_BACK.store(true, SeqCst);
+        }
+        hotkeys::Front::Game if !VISIBLE.load(SeqCst) && MENU_BACK.swap(false, SeqCst) => show_launcher(Instant::now()),
+        _ => {}
+    }
+}
+
+/// The form that adds a search or a group closes, nothing kept, and the game has the keyboard
+/// again. Says whether it was open.
+fn stop_adding() -> bool {
+    let Some(mut board) = (match &*VIEW.lock().unwrap() {
+        View::Searches(board) if board.adding.is_some() => Some(board.clone()),
+        _ => None,
+    }) else {
+        return false;
+    };
+    board.adding = None;
+    refit(View::Searches(board));
+    give_back();
+    hold_escape(false);
+    true
+}
+
+/// Esc is taken from the game only while the panel needs it: not for saved searches that stay
+/// open while the player plays.
+fn hold_escape(on: bool) {
+    unsafe {
+        let _ = UnregisterHotKey(None, ID_ESC);
+        if on && let Err(e) = RegisterHotKey(None, ID_ESC, MOD_NOREPEAT, VK_ESCAPE.0 as u32) {
+            log!("could not register Esc: {e}");
+        }
+    }
+}
+
+/// The quick menu being dragged: where the pointer and the window were at the press.
+static DRAGGED: Mutex<Option<((i32, i32), (i32, i32))>> = Mutex::new(None);
+
+/// A press on the menu's plate, off its buttons, takes hold of it; the window follows the pointer
+/// until the button is up, and the place is remembered.
+fn drag_menu(ctx: &egui::Context, pressed: bool) {
+    let (mut cur, mut wr) = (POINT::default(), RECT::default());
+    unsafe {
+        let _ = GetCursorPos(&mut cur);
+        let _ = GetWindowRect(panel(), &mut wr);
+    }
+    let held = {
+        let mut held = DRAGGED.lock().unwrap();
+        if pressed {
+            *held = Some(((cur.x, cur.y), (wr.left, wr.top)));
+        }
+        *held
+    };
+    let Some((from, corner)) = held else {
+        return;
+    };
+    if button_is_down() {
+        let (x, y) = (corner.0 + cur.x - from.0, corner.1 + cur.y - from.1);
+        if (x, y) != (wr.left, wr.top) {
+            unsafe {
+                let _ = SetWindowPos(panel(), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+        ctx.request_repaint_after(Duration::from_millis(8));
+        return;
+    }
+    *DRAGGED.lock().unwrap() = None;
+    if corner == (wr.left, wr.top) {
+        return;
+    }
+    let (home, _) = launcher_home(wr.right - wr.left, wr.bottom - wr.top);
+    menu::remember(|memory| memory.moved = (wr.left - home.0, wr.top - home.1));
 }
 
 fn show_placed(t0: Instant, view: View, at_top: bool) {
+    // Saved searches left open give way and come back after; any other show of the menu is it.
+    if at_top {
+        MENU_BACK.store(false, SeqCst);
+    } else if searches_up() {
+        MENU_BACK.store(true, SeqCst);
+    }
     let hwnd = panel();
     let fg_before = foreground();
     // No field has the caret in a panel just shown, no menu is open, no slider is held, and
@@ -985,11 +1112,9 @@ fn show_placed(t0: Instant, view: View, at_top: bool) {
         // showing second costs 10 ms: eframe sleeps that long after any event on an invisible
         // window.
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), at.left, at.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        // Esc is ours only while the panel is up.
-        if let Err(e) = RegisterHotKey(None, ID_ESC, MOD_NOREPEAT, VK_ESCAPE.0 as u32) {
-            log!("could not register Esc: {e}");
-        }
     }
+    // Esc is ours only while the panel is up, and not for the searches that stay open.
+    hold_escape(!searches_up());
     if let Some(p) = PENDING.lock().unwrap().as_mut() {
         p.shown_ms = t0.elapsed().as_secs_f64() * 1000.0;
     }
@@ -1009,6 +1134,7 @@ fn hide(why: &str) {
     give_back();
     RETURN_TO.store(0, SeqCst);
     set_mouse_hook(false);
+    *DRAGGED.lock().unwrap() = None;
     unsafe {
         let _ = ShowWindow(panel(), SW_HIDE);
         let _ = UnregisterHotKey(None, ID_ESC);
@@ -1087,14 +1213,17 @@ fn on_hotkey(id: i32) {
     match id {
         ID_QUIT => quit(),
         _ if !READY.load(SeqCst) => log!("hotkey ignored: still warming up"),
-        ID_TOGGLE if VISIBLE.load(SeqCst) => hide("hotkey"),
+        // The quick menu is no price panel: the key checks the item under the cursor, and the
+        // menu left open comes back once that panel is closed.
+        ID_TOGGLE if VISIBLE.load(SeqCst) && !menu_up() => close_panel("hotkey"),
         ID_TOGGLE => check(t0),
-        ID_MAPS if VISIBLE.load(SeqCst) => hide("hotkey"),
+        ID_MAPS if VISIBLE.load(SeqCst) && !menu_up() => close_panel("hotkey"),
         ID_MAPS => check_maps(t0),
         ID_ESC if VISIBLE.load(SeqCst) => escape(),
         ID_WIKI => key_job(t0, KeyJob::Wiki),
         ID_CRAFT_ODDS => key_job(t0, KeyJob::CraftOdds),
-        ID_SETTINGS if VISIBLE.load(SeqCst) => hide("hotkey"),
+        ID_SETTINGS if menu_up() => hide("hotkey"),
+        ID_SETTINGS if VISIBLE.load(SeqCst) => close_panel("hotkey"),
         ID_SETTINGS => show_launcher(t0),
         id if id >= ID_SEARCH => {
             let search = current_hotkeys().and_then(|keys| keys.searches.get((id - ID_SEARCH) as usize).cloned());
@@ -1225,6 +1354,9 @@ fn sync_hotkeys() {
 /// the foreground window.
 unsafe extern "system" fn foreground_changed(_hook: HWINEVENTHOOK, _event: u32, _window: HWND, _object: i32, _child: i32, _thread: u32, _time: u32) {
     sync_hotkeys();
+    unsafe {
+        let _ = PostThreadMessageW(MAIN_THREAD.load(SeqCst), WM_FRONT, WPARAM(0), LPARAM(0));
+    }
 }
 
 // ---- a chat command, the wiki ----------------------------------------------------------------
@@ -1404,10 +1536,9 @@ fn check_maps(t0: Instant) {
         return;
     }
     match copy::copy_hovered_item() {
-        Ok((zenith_core::Game::Poe2, _)) => log!("maps: PoE 1 only"),
-        Ok((_, text)) => match maps::read_map(&text) {
+        Ok((game, text)) => match maps::read_map(&text, game) {
             Some(view) => show(t0, view),
-            None => show(t0, View::Message("This is not a map.".into())),
+            None => show(t0, View::Message("This is not a map or a waystone.".into())),
         },
         Err(copy::CopyError::GameNotForeground) => log!("hotkey ignored: the game is not the foreground window ({})", describe(foreground())),
         Err(error) => {
@@ -1464,7 +1595,7 @@ fn act(action: Action, budget: Budget) {
         }
         return;
     }
-    if matches!(action, Action::Launch(_) | Action::RunSearch(_) | Action::EditSearches | Action::UpdateLine) {
+    if matches!(action, Action::Launch(_) | Action::RunSearch(_) | Action::EditSearches | Action::PickGroup(_) | Action::Add(_) | Action::KeepAdded | Action::UpdateLine) {
         act_menu(action);
         return;
     }
@@ -1501,7 +1632,7 @@ fn act(action: Action, budget: Budget) {
         }
     }
     match effect {
-        Effect::Close => hide("Close button"),
+        Effect::Close => close_panel("Close button"),
         Effect::Open(url) => open_trade_site(&url),
         Effect::None => refit(view),
         Effect::Search => {
@@ -1549,26 +1680,80 @@ fn act_menu(action: Action) {
         if let Some(page) = page {
             settings::set_page(page);
         }
+        settings::set_game(copy::last_game());
         settings::open();
+        let stays = searches_up();
         hide("quick menu");
+        MENU_BACK.store(stays, SeqCst);
+    };
+    let change_board = |change: &dyn Fn(&mut menu::Board)| {
+        let mut view = VIEW.lock().unwrap().clone();
+        if let View::Searches(board) = &mut view {
+            change(board);
+            refit(view);
+        }
     };
     match action {
         Action::Launch(index) => match launcher::target(index) {
             // The saved searches open under the menu, and close again from the same button.
             Some(launcher::Target::Searches) => {
                 if matches!(*VIEW.lock().unwrap(), View::Searches(_)) {
+                    give_back();
                     refit(View::Launcher);
+                    menu::remember(|memory| memory.open = false);
                 } else {
-                    let titles = current_hotkeys().map(|keys| keys.searches.iter().map(|s| s.title().to_owned()).collect()).unwrap_or_default();
-                    refit(View::Searches(titles));
+                    refit(View::Searches(board()));
+                    menu::remember(|memory| memory.open = true);
                 }
+                hold_escape(!searches_up());
             }
             Some(launcher::Target::Settings(page)) => open_settings(page),
             None => {}
         },
         Action::UpdateLine => update::run_action(),
         Action::EditSearches => open_settings(Some("Stash searches")),
+        Action::PickGroup(picked) => {
+            give_back();
+            let keys = current_hotkeys().unwrap_or_default();
+            let group = picked.and_then(|at| keys.search_groups.get(at).cloned()).unwrap_or_default();
+            menu::remember(|memory| memory.group[copy::last_game().index()] = Some(group.clone()));
+            change_board(&|board| *board = menu::Board::new(&keys, &group));
+            hold_escape(false);
+        }
+        Action::Add(what) => {
+            let open = matches!(&*VIEW.lock().unwrap(), View::Searches(board) if board.adding == Some(what));
+            if open {
+                stop_adding();
+            } else if dev::demo() || take_keyboard() {
+                if let Some(ctx) = CTX.get() {
+                    panel::clear_form(ctx);
+                }
+                change_board(&|board| board.adding = Some(what));
+                hold_escape(true);
+            }
+        }
+        Action::KeepAdded => {
+            let (Some(ctx), Some(keys)) = (CTX.get(), current_hotkeys()) else { return };
+            let (name, text) = panel::form(ctx);
+            let (adding, group) = match &*VIEW.lock().unwrap() {
+                View::Searches(board) => (board.adding, board.group().to_owned()),
+                _ => (None, String::new()),
+            };
+            let kept = match adding {
+                Some(menu::Adding::Search) => menu::with_search(&keys, &name, &text, &group).map(|keys| (keys, group)),
+                Some(menu::Adding::Group) => menu::with_group(&keys, &name),
+                None => None,
+            };
+            // Nothing that can be kept: the form stays, to be put right.
+            if let Some((keys, group)) = kept {
+                set_hotkeys(keys.clone());
+                menu::remember(|memory| memory.group[copy::last_game().index()] = Some(group.clone()));
+                stop_adding();
+                change_board(&|board| *board = menu::Board::new(&keys, &group));
+            }
+        }
         Action::RunSearch(index) => {
+            stop_adding();
             let search = current_hotkeys().and_then(|keys| keys.searches.get(index).cloned());
             if let Some(search) = search {
                 key_job(Instant::now(), KeyJob::Search(search));
@@ -1756,8 +1941,23 @@ fn escape() {
     if close_menu("Esc") {
         return;
     }
+    if stop_adding() {
+        return;
+    }
     if !leave_field("Esc") && VISIBLE.load(SeqCst) {
-        hide("Esc");
+        close_panel("Esc");
+    }
+}
+
+/// Hides the panel; saved searches that were left open before it come back in its place.
+fn close_panel(why: &str) {
+    hide(why);
+    if menu::memory().open && MENU_BACK.swap(false, SeqCst) {
+        if copy::foreground_is_game() {
+            show_launcher(Instant::now());
+        } else {
+            MENU_BACK.store(true, SeqCst);
+        }
     }
 }
 
@@ -1955,7 +2155,7 @@ impl eframe::App for App {
                 view.take(update.step);
                 // The list had no price for it after all: the panel goes, it has nothing to say.
                 if state::is_useless(&view) {
-                    hide("nothing to price");
+                    close_panel("nothing to price");
                     continue;
                 }
                 // Read differently, its fields are no longer the ones that were typed in, nor
@@ -2131,6 +2331,10 @@ impl eframe::App for App {
                 Some(panel::Press::Elsewhere) if close_menu("a click elsewhere in the panel") => {}
                 Some(panel::Press::Elsewhere) => drop(leave_field("a click elsewhere in the panel")),
                 None => {}
+            }
+            if menu_up() {
+                let loose = shown.press.is_some() && ui.input(|input| input.pointer.interact_pos()).is_some_and(|at| panel::is_loose(ui.ctx(), &ZONES.lock().unwrap(), at));
+                drag_menu(ui.ctx(), loose);
             }
             match shown.context {
                 Some(panel::Context::Open(chip)) => open_menu(chip),
@@ -2389,6 +2593,7 @@ fn run() -> eframe::Result {
                 WM_HOOK_STATE => on_hook_state(msg.wParam.0, msg.lParam.0),
                 WM_KEYS_CHANGED => on_keys_changed(),
                 WM_STASH_ON => on_stash_on(),
+                WM_FRONT => on_front(),
                 _ => return false,
             }
             true

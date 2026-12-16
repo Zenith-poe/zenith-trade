@@ -4,8 +4,8 @@
 //! A mod is tagged `Danger` or `Good` by the player, with a right click in the panel. The tag
 //! belongs to the mod's wording with its numbers taken out (`Monsters reflect #% of Physical
 //! Damage`), so it holds for every map that has the mod, whatever it rolled. The tags live in
-//! `%APPDATA%\Zenith Trade\map-mods.json`; a file that cannot be read is ignored and said in the
-//! log.
+//! `%APPDATA%\Zenith Trade\map-mods.json`, those of PoE 2's waystones in `map-mods-poe2.json`; a
+//! file that cannot be read is ignored and said in the log.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 
 use crate::state::View;
+use zenith_core::Game;
 
 /// What the player thinks of a mod.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,10 +143,8 @@ impl MapMods {
     }
 
     /// The store of the player: read from the file, and written back when it was of version 1.
-    pub fn load() -> Self {
-        let Some(path) = file() else {
-            return Self::default();
-        };
+    pub fn load(game: Game) -> Self {
+        let path = file(game);
         let (loaded, warning) = Self::load_from(&path);
         if let Some(warning) = warning {
             log!("map mods: {warning}");
@@ -161,17 +160,20 @@ impl MapMods {
 
 }
 
-/// `%APPDATA%\Zenith Trade\map-mods.json`.
-fn file() -> Option<PathBuf> {
-    Some(crate::config::data_dir().join("map-mods.json"))
+/// Where the tags of this game are kept.
+pub fn file(game: Game) -> PathBuf {
+    crate::config::data_dir().join(match game {
+        Game::Poe1 => "map-mods.json",
+        Game::Poe2 => "map-mods-poe2.json",
+    })
 }
 
-static STORE: Mutex<Option<MapMods>> = Mutex::new(None);
+static STORE: [Mutex<Option<MapMods>>; 2] = [const { Mutex::new(None) }; 2];
 
-/// The store of the player, loaded on first use.
-fn with_store<T>(use_it: impl FnOnce(&mut MapMods) -> T) -> T {
-    let mut slot = STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    use_it(slot.get_or_insert_with(MapMods::load))
+/// The tags of the player in this game, loaded on first use.
+pub fn with_store<T>(game: Game, use_it: impl FnOnce(&mut MapMods) -> T) -> T {
+    let mut slot = STORE[game.index()].lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    use_it(slot.get_or_insert_with(|| MapMods::load(game)))
 }
 
 /// One mod line of the map and what the player made of it.
@@ -184,6 +186,7 @@ pub struct ModRow {
 /// A map as the panel shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MapView {
+    pub game: Game,
     pub name: String,
     pub tier: Option<u32>,
     pub properties: Vec<(String, String)>,
@@ -191,9 +194,9 @@ pub struct MapView {
 }
 
 impl MapView {
-    pub fn new(info: zenith_core::MapInfo, store: &MapMods) -> Self {
+    pub fn new(game: Game, info: zenith_core::MapInfo, store: &MapMods) -> Self {
         let mods = info.mods.into_iter().map(|text| ModRow { tag: store.tag(&text), text }).collect();
-        Self { name: info.name, tier: info.tier, properties: info.properties, mods }
+        Self { game, name: info.name, tier: info.tier, properties: info.properties, mods }
     }
 
     /// How many mods the player called dangerous.
@@ -232,21 +235,22 @@ impl MapView {
         for row in self.mods.iter_mut().filter(|row| normalise(&row.text) == key) {
             row.tag = tag;
         }
-        let saved = with_store(|store| {
+        let game = self.game;
+        let saved = with_store(game, |store| {
             store.set(&text, tag);
-            file().map(|path| store.save(&path))
+            store.save(&file(game))
         });
-        if let Some(Err(error)) = saved {
+        if let Err(error) = saved {
             log!("map mods: the tags cannot be written: {error}");
         }
     }
 }
 
 /// The view of the copied text, or `None` when it is no map.
-pub fn read_map(text: &str) -> Option<View> {
-    let item = zenith_core::parse_item(text).ok()?;
+pub fn read_map(text: &str, game: Game) -> Option<View> {
+    let item = zenith_core::parse_item_for(text, game).ok()?;
     let info = zenith_core::parse_map(&item)?;
-    Some(View::Maps(with_store(|store| MapView::new(info, store))))
+    Some(View::Maps(with_store(game, |store| MapView::new(game, info, store))))
 }
 
 /// The map of `--view map`: made up, with tags of its own.
@@ -258,5 +262,5 @@ pub fn sample() -> View {
     store.set("Players have #% less Recovery Rate of Life and Energy Shield", Some(Tag::Danger));
     store.set("Monsters have #% increased Area of Effect", Some(Tag::Warning));
     store.set("Area contains two Unique Bosses", Some(Tag::Good));
-    View::Maps(MapView::new(info, &store))
+    View::Maps(MapView::new(Game::Poe1, info, &store))
 }

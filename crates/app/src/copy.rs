@@ -84,6 +84,12 @@ pub fn game_window() -> Option<HWND> {
     front().map(|(window, _)| window)
 }
 
+/// The game whose window was in front last.
+pub fn last_game() -> Game {
+    let _ = front();
+    Game::ALL.get(LAST_GAME.load(Ordering::Relaxed) as usize).copied().unwrap_or(Game::Poe1)
+}
+
 /// Whether the foreground window is a game.
 pub fn foreground_is_game() -> bool {
     game_window().is_some()

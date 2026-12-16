@@ -47,6 +47,7 @@ use crate::check::{Action, Again, Check, Chip, Choice, ItemOption, Mark, Outcome
 use crate::config::Config;
 use crate::maps::{MapView, Tag};
 use crate::look::{self, Marker};
+use crate::menu;
 use crate::launcher;
 use crate::update;
 use crate::quote;
@@ -79,6 +80,8 @@ fn foulborn_tone() -> Color32 {
     match look::theme() {
         look::Theme::Eldritch => Color32::from_rgb(0xC0, 0x7C, 0xF2),
         look::Theme::Frost | look::Theme::Midnight => Color32::from_rgb(0xB0, 0x82, 0xF0),
+        // A light ground wants a deeper purple.
+        look::Theme::Custom if look::luma([look::palette().plate.r() as f32, look::palette().plate.g() as f32, look::palette().plate.b() as f32]) > 0.5 => Color32::from_rgb(0x7A, 0x46, 0xC8),
         _ => Color32::from_rgb(0xAE, 0x7C, 0xE6),
     }
 }
@@ -109,6 +112,11 @@ fn tone_night() -> Color32 {
 fn tone_raise() -> Color32 {
     look::palette().raise
 }
+/// The league and the rate in the header: between the quiet text and the bright one.
+fn tone_head() -> Color32 {
+    tone_mute().lerp_to_gamma(tone_star(), 0.45)
+}
+
 fn tone_hair() -> Color32 {
     look::palette().hair
 }
@@ -170,9 +178,9 @@ impl F {
     }
 
     fn format(self, size: f32, color: Color32, spacing: f32) -> TextFormat {
-        let family = if self.display() { "display-vf" } else { "text-vf" };
+        let family = look::family(self.display(), self.weight());
         TextFormat {
-            font_id: FontId::new(size, FontFamily::Name(family.into())),
+            font_id: FontId::new(size * look::scale(), FontFamily::Name(family.into())),
             color,
             extra_letter_spacing: spacing,
             coords: VariationCoords::new([("wght", self.weight())]),
@@ -189,6 +197,18 @@ pub fn install_fonts(ctx: &egui::Context) {
         defs.font_data.insert(name.to_owned(), Arc::new(data));
         defs.families
             .insert(FontFamily::Name(name.into()), vec![name.to_owned()]);
+    }
+    // A font of the Windows fonts folder takes the names of Manrope and Sora (the text face, and
+    // its bold file from weight 600), with Manrope behind it for the glyphs it lacks.
+    if let Some((regular, bold)) = look::font().read() {
+        for (name, bytes) in [("sys-regular", regular), ("sys-bold", bold)] {
+            let mut data = egui::FontData::from_owned(bytes);
+            data.tweak.hinting = Some(false);
+            defs.font_data.insert(name.to_owned(), Arc::new(data));
+        }
+        for (family, file) in [("text-vf", "sys-regular"), ("text-bold", "sys-bold"), ("display-vf", "sys-bold")] {
+            defs.families.insert(FontFamily::Name(family.into()), vec![file.to_owned(), FONTS[0].0.to_owned()]);
+        }
     }
     // egui's own text styles must resolve to something, even though no widget is used.
     defs.families
@@ -209,8 +229,13 @@ pub fn install_fonts(ctx: &egui::Context) {
 }
 
 /// Ascender and descender per em (hhea, which both fonts use): Manrope, then Sora.
-const TEXT_METRICS: (f32, f32) = (1.066, 0.3);
-const DISPLAY_METRICS: (f32, f32) = (0.97, 0.29);
+/// They follow the font in use: see `look::set_font`.
+fn text_metrics() -> (f32, f32) {
+    look::metrics(false)
+}
+fn display_metrics() -> (f32, f32) {
+    look::metrics(true)
+}
 
 struct Txt {
     job: LayoutJob,
@@ -248,12 +273,12 @@ impl Pen<'_> {
 
     /// Baseline of Manrope at `size` in a line box of `line_height`.
     fn bl(&self, size: f32, line_height: f32) -> f32 {
-        self.baseline(TEXT_METRICS, size, line_height)
+        self.baseline(text_metrics(), size, line_height)
     }
 
     /// The same for Sora.
     fn bl_display(&self, size: f32, line_height: f32) -> f32 {
-        self.baseline(DISPLAY_METRICS, size, line_height)
+        self.baseline(display_metrics(), size, line_height)
     }
 
     /// To the nearest physical pixel, a half going up: where a browser puts the edge of a box.
@@ -311,11 +336,11 @@ impl Pen<'_> {
 
     /// Top of Manrope's content area above the baseline: what an inline box with a border wraps.
     fn ascent(&self, size: f32) -> f32 {
-        (TEXT_METRICS.0 * size * self.ppp).round() / self.ppp
+        (text_metrics().0 * size * self.ppp).round() / self.ppp
     }
 
     fn descent(&self, size: f32) -> f32 {
-        (TEXT_METRICS.1 * size * self.ppp).round() / self.ppp
+        (text_metrics().1 * size * self.ppp).round() / self.ppp
     }
 
     /// A box with a 1px border drawn inside it.
@@ -871,6 +896,11 @@ pub fn show(ui: &mut egui::Ui, view: &View, face: &Face<'_>, now: i64, beat: f32
             actions.push(zone.action);
         }
     }
+    if let View::Searches(menu::Board { adding: Some(adding), .. }) = view
+        && form_fields(ui, *adding)
+    {
+        actions.push(Action::KeepAdded);
+    }
     let mut pinned = Vec::new();
     for (index, pin) in pins.iter().enumerate() {
         if ui.interact(pin.rect, ui.scope_id().with(("pin", index)), egui::Sense::CLICK).clicked() {
@@ -913,6 +943,9 @@ pub fn show(ui: &mut egui::Ui, view: &View, face: &Face<'_>, now: i64, beat: f32
         ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
     } else if pointer.is_some_and(|at| hit(&zones, at).is_some() || pins.iter().any(|pin| inside(pin.rect, at))) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    } else if matches!(view, View::Launcher | View::Searches(_)) && pointer.is_some_and(|at| is_loose(ui.ctx(), &zones, at)) {
+        // The quick menu is dragged by its plate.
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
     let hand = ui.input(|input| {
         let pointer = &input.pointer;
@@ -1026,7 +1059,10 @@ fn lay(
     let frame = Frame { left: 16.0, right: WIDTH - 2.0 * hair - 16.0 };
     let fields = face.fields;
     if p.is_some() {
-        ctx.data_mut(|data| data.insert_temp(rune_chips_id(), Vec::<(Rect, String)>::new()));
+        ctx.data_mut(|data| {
+            data.insert_temp(rune_chips_id(), Vec::<(Rect, String)>::new());
+            data.insert_temp(form_id("places"), Vec::<(Rect, FormField)>::new());
+        });
     }
     // An unidentified unique waiting for its pick shows the picker, not a menu of names.
     let picking = view.check().is_some_and(picking);
@@ -1055,10 +1091,10 @@ fn lay(
         View::Message(text) => sentence(&pen, &frame, text, 12.0) + 2.0,
         View::Maps(maps) => map_body(&pen, &frame, maps, &mut touch),
         View::Launcher => launcher_body(&pen, &frame, false, &mut touch),
-        View::Searches(titles) => {
+        View::Searches(board) => {
             let bottom = launcher_body(&pen, &frame, true, &mut touch) + 14.0;
             split = Some((bottom, bottom + PLATE_GAP));
-            searches_body(&pen, &frame, bottom + PLATE_GAP, titles, &mut touch)
+            searches_body(&pen, &frame, bottom + PLATE_GAP, board, &mut touch)
         }
         View::Item(check) => {
             let Outcome { league, listings, loading, problem, .. } = &check.result;
@@ -1790,7 +1826,12 @@ fn launcher_body(pen: &Pen<'_>, frame: &Frame, searches_open: bool, touch: &mut 
         pen.draw(label, x + PAD + ICON + 8.0, y + 7.0 + pen.bl(13.0, 20.0));
         touch.zone(rect, Action::Launch(index));
     }
-    version_line(pen, frame, y + HEIGHT + 10.0, touch) + 2.0
+    let line = y + HEIGHT + 10.0;
+    // Six dots: the plate can be dragged.
+    for (n, dy) in (0..3).flat_map(|n| [(n, 5.0), (n, 10.0)]) {
+        pen.dot(frame.right - 2.0 - n as f32 * 5.0, line + dy, 2.0, tone_mute());
+    }
+    version_line(pen, frame, line, touch) + 2.0
 }
 
 /// The small line under the buttons: the version, where the update stands, and its action.
@@ -1839,8 +1880,9 @@ fn launcher_icon(pen: &Pen<'_>, icon: launcher::Icon, cx: f32, cy: f32, tone: Co
     }
 }
 
-/// The saved searches: a title line with the "edit" link, then a grid of buttons.
-fn searches_body(pen: &Pen<'_>, frame: &Frame, top: f32, titles: &[String], touch: &mut Touch) -> f32 {
+/// The saved searches: a title line with the "edit" link, the groups, then a grid of buttons whose
+/// last one adds a search to the group.
+fn searches_body(pen: &Pen<'_>, frame: &Frame, top: f32, board: &menu::Board, touch: &mut Touch) -> f32 {
     const CELL: f32 = 32.0;
     const GAP: f32 = 6.0;
     let width = frame.right - frame.left;
@@ -1855,20 +1897,180 @@ fn searches_body(pen: &Pen<'_>, frame: &Frame, top: f32, titles: &[String], touc
     }
     touch.zone(link, Action::EditSearches);
     y += 28.0;
-    if titles.is_empty() {
-        return sentence(pen, frame, "No saved searches yet.", y + 2.0);
-    }
-    let shown = titles.len().min(launcher::MAX_SEARCHES);
-    for (index, cell) in launcher::grid(shown, frame.left, y, width, CELL, GAP).into_iter().enumerate() {
+    y = groups_row(pen, frame, y, board, touch) + 10.0;
+
+    let shown = board.rows.len().min(launcher::MAX_SEARCHES);
+    for (index, cell) in launcher::grid(shown + 1, frame.left, y, width, CELL, GAP).into_iter().enumerate() {
         let rect = pen.r(cell.min.x, cell.min.y, cell.width(), cell.height());
         let over = touch.over(rect);
+        let Some((place, title)) = board.rows.get(index).filter(|_| index < shown) else {
+            // The last cell adds one.
+            let lit = board.adding == Some(menu::Adding::Search);
+            if over || lit {
+                pen.boxed(rect, 16, tone_raise(), if lit { tone_gold() } else { tone_line() });
+            }
+            plus(pen, cell.center().x, cell.center().y, 5.0, if over || lit { tone_gold_hi() } else { tone_mute() });
+            touch.tips.push((rect, "Add a search".into()));
+            touch.zone(rect, Action::Add(menu::Adding::Search));
+            continue;
+        };
         let (fill, border) = if over { (tone_raise(), tone_line()) } else { (Color32::TRANSPARENT, tone_hair()) };
         pen.boxed(rect, 16, fill, border);
-        let label = pen.fitted(titles[index].as_str(), F::T500, 13.0, if over { tone_gold_hi() } else { tone_star() }, 0.0, cell.width() - 24.0);
+        let label = pen.fitted(title.as_str(), F::T500, 13.0, if over { tone_gold_hi() } else { tone_star() }, 0.0, cell.width() - 24.0);
         pen.draw(&label, cell.min.x + (cell.width() - label.w) / 2.0, cell.min.y + 6.0 + pen.bl(13.0, 20.0));
-        touch.zone(rect, Action::RunSearch(index));
+        touch.zone(rect, Action::RunSearch(*place));
     }
-    y + launcher::grid_height(shown, CELL, GAP)
+    y += launcher::grid_height(shown + 1, CELL, GAP);
+    if board.adding == Some(menu::Adding::Search) {
+        y += 10.0;
+        // The text first: it is what one comes with, pasted. The name can stay empty.
+        let keep = 34.0;
+        let name = 110.0;
+        let text = width - keep - name - 2.0 * GAP;
+        form_field(pen, (frame.left, y, text, CELL), FormField::Text);
+        form_field(pen, (frame.left + text + GAP, y, name, CELL), FormField::Name);
+        keep_button(pen, frame.right - keep, y, keep, CELL, touch);
+        y += CELL;
+    }
+    y
+}
+
+/// The groups of the saved searches as small tabs, the picked one lit, then the one that adds a
+/// group: it turns into a field. Returns the y under them.
+fn groups_row(pen: &Pen<'_>, frame: &Frame, top: f32, board: &menu::Board, touch: &mut Touch) -> f32 {
+    const TALL: f32 = 24.0;
+    const GAP: f32 = 6.0;
+    let (mut x, mut y) = (frame.left, top);
+    let mut place = |w: f32| {
+        if x > frame.left && x + w > frame.right {
+            (x, y) = (frame.left, y + TALL + GAP);
+        }
+        let at = (x, y);
+        x += w + GAP;
+        at
+    };
+    let names = std::iter::once((None, "All")).chain(board.groups.iter().enumerate().map(|(at, name)| (Some(at), name.as_str())));
+    for (at, name) in names {
+        let lit = board.picked == at;
+        let label = pen.t(name, F::T600, 12.0, if lit { tone_gold_hi() } else { tone_mute() });
+        let w = label.w + 20.0;
+        let (left, line) = place(w);
+        let rect = pen.r(left, line, w, TALL);
+        let over = touch.over(rect);
+        if lit || over {
+            pen.boxed(rect, 12, tone_raise(), if lit { tone_gold() } else { tone_line() });
+        }
+        pen.draw(&label, left + 10.0, line + 2.0 + pen.bl(12.0, 20.0));
+        touch.zone(rect, Action::PickGroup(at));
+    }
+    if board.adding == Some(menu::Adding::Group) {
+        let (left, line) = place(140.0);
+        form_field(pen, (left, line, 140.0 - 28.0, TALL), FormField::Name);
+        keep_button(pen, left + 140.0 - 24.0, line, 24.0, TALL, touch);
+    } else {
+        let (left, line) = place(TALL);
+        let rect = pen.r(left, line, TALL, TALL);
+        let over = touch.over(rect);
+        if over {
+            pen.boxed(rect, 12, tone_raise(), tone_line());
+        }
+        plus(pen, left + TALL / 2.0, line + TALL / 2.0, 4.0, if over { tone_gold_hi() } else { tone_mute() });
+        touch.tips.push((rect, "Add a group".into()));
+        touch.zone(rect, Action::Add(menu::Adding::Group));
+    }
+    y + TALL
+}
+
+/// A small plus sign centred on `(cx, cy)`.
+fn plus(pen: &Pen<'_>, cx: f32, cy: f32, arm: f32, tone: Color32) {
+    for (dx, dy) in [(arm, 0.0), (0.0, arm)] {
+        pen.add(Shape::line_segment([pen.at(cx - dx, cy - dy), pen.at(cx + dx, cy + dy)], Stroke::new(1.6, tone)));
+    }
+}
+
+/// The round button that keeps what the form holds: a tick.
+fn keep_button(pen: &Pen<'_>, x: f32, y: f32, w: f32, h: f32, touch: &mut Touch) {
+    let rect = pen.r(x, y, w, h);
+    let over = touch.over(rect);
+    pen.boxed(rect, (h / 2.0) as u8, if over { tone_gold_hi() } else { tone_gold() }, Color32::TRANSPARENT);
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    pen.add(Shape::line(vec![pen.at(cx - 4.5, cy + 0.5), pen.at(cx - 1.2, cy + 3.8), pen.at(cx + 5.0, cy - 3.6)], Stroke::new(1.8, tone_night())));
+    touch.zone(rect, Action::KeepAdded);
+}
+
+/// A text field of the form that adds a search or a group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FormField {
+    Name,
+    Text,
+}
+
+fn form_id(part: &str) -> egui::Id {
+    egui::Id::unique(("zenith-menu-form", part))
+}
+
+/// The ground of a field, and where it is: `form_fields` puts the field itself there.
+fn form_field(pen: &Pen<'_>, (x, y, w, h): (f32, f32, f32, f32), field: FormField) {
+    let rect = pen.r(x, y, w, h);
+    pen.boxed(rect, (h / 2.0) as u8, tone_night(), tone_line());
+    if pen.p.is_some() {
+        pen.ctx.data_mut(|data| data.get_temp_mut_or_default::<Vec<(Rect, FormField)>>(form_id("places")).push((rect, field)));
+    }
+}
+
+/// What the form holds: the name and the text.
+pub fn form(ctx: &egui::Context) -> (String, String) {
+    ctx.data(|data| (data.get_temp(form_id("name")).unwrap_or_default(), data.get_temp(form_id("text")).unwrap_or_default()))
+}
+
+/// The form empty, its first field to have the caret at the next frame.
+pub fn clear_form(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        data.insert_temp(form_id("name"), String::new());
+        data.insert_temp(form_id("text"), String::new());
+        data.insert_temp(form_id("focus"), true);
+    });
+}
+
+/// The fields of the form over their grounds. Says whether Enter was pressed in one.
+fn form_fields(ui: &mut egui::Ui, adding: menu::Adding) -> bool {
+    let places = ui.ctx().data(|data| data.get_temp::<Vec<(Rect, FormField)>>(form_id("places"))).unwrap_or_default();
+    let mut focus = ui.ctx().data(|data| data.get_temp::<bool>(form_id("focus"))).unwrap_or(true);
+    let mut entered = false;
+    for (rect, field) in places {
+        let (slot, hint) = match (field, adding) {
+            (FormField::Text, _) => ("text", "Paste a search"),
+            (FormField::Name, menu::Adding::Search) => ("name", "Name"),
+            (FormField::Name, menu::Adding::Group) => ("name", "Group name"),
+        };
+        let mut value: String = ui.ctx().data(|data| data.get_temp(form_id(slot))).unwrap_or_default();
+        let size = if rect.height() > 28.0 { 13.0 } else { 12.0 };
+        let inner = rect.shrink2(vec2(12.0, (rect.height() - size * 1.4) / 2.0));
+        // Laid out as the panel's own text: the variable font's default is its thinnest weight.
+        let line = |text: &str, tone: Color32| LayoutJob::single_section(text.to_owned(), F::T500.format(size, tone, 0.0));
+        let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| ui.ctx().fonts_mut(|fonts| fonts.layout_job(line(text.as_str(), tone_star())));
+        let edit = egui::TextEdit::singleline(&mut value)
+            .id(form_id(slot).with("edit"))
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .hint_text(line(hint, tone_mute()))
+            .layouter(&mut layouter)
+            .desired_width(inner.width());
+        let response = ui.put(inner, edit);
+        if std::mem::take(&mut focus) {
+            response.request_focus();
+            ui.ctx().data_mut(|data| data.insert_temp(form_id("focus"), false));
+        }
+        entered |= response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        ui.ctx().data_mut(|data| data.insert_temp(form_id(slot), value));
+    }
+    entered
+}
+
+/// Whether a press at `at` is on nothing that answers it: the quick menu is then taken hold of.
+pub fn is_loose(ctx: &egui::Context, zones: &[Zone], at: Pos2) -> bool {
+    let places = ctx.data(|data| data.get_temp::<Vec<(Rect, FormField)>>(form_id("places"))).unwrap_or_default();
+    hit(zones, at).is_none() && !places.iter().any(|(rect, _)| inside(*rect, at))
 }
 
 /// An action button box: a raised square with an 8px radius. The outlined main button keeps its
@@ -2011,11 +2213,11 @@ fn head(pen: &Pen<'_>, frame: &Frame, item: &Item, league: Option<&str>, rate: O
         pen.add(Shape::convex_polygon(pts.map(|d| centre + d).to_vec(), colour, Stroke::NONE));
     }
     let label_x = left + 2.0 + 8.0 + 9.0;
-    let league = league.map(|league| pen.fitted(league, F::T400, 12.0, tone_mute(), 0.0, 180.0));
-    // The divine rate sits at the left of the league, small and quiet.
+    let league = league.map(|league| pen.fitted(league, F::T600, 12.5, tone_head(), 0.0, 180.0));
+    // The divine rate sits at the left of the league.
     let rate = rate.map(|rate| {
-        let rich = pen.rich(rate, F::T400, 11.0, tone_mute(), 12.0);
-        if rich.w <= 120.0 { rich } else { pen.unit("", pen.fitted(rate, F::T400, 11.0, tone_mute(), 0.0, 120.0), 11.0, 12.0) }
+        let rich = pen.rich(rate, F::T600, 12.5, tone_head(), 14.0);
+        if rich.w <= 140.0 { rich } else { pen.unit("", pen.fitted(rate, F::T600, 12.5, tone_head(), 0.0, 140.0), 12.5, 14.0) }
     });
     let league_w = league.as_ref().map_or(0.0, |t| t.w + 10.0) + rate.as_ref().map_or(0.0, |t| t.w + 10.0);
     // An item that has no rarity has no word here.
@@ -2272,7 +2474,9 @@ fn mod_rows(pen: &Pen<'_>, frame: &Frame, mut y: f32, check: &Check, face: &Face
             pen.fill(frame.left - 4.0, y, frame.right - frame.left + 8.0, block, 8, tone_raise());
         }
         if on && look::marker() == Marker::Band {
-            pen.boxed(pen.r(frame.left - 4.0, y, frame.right - frame.left + 8.0, block), 9, tone_raise(), tone_hair());
+            // Shrunk by 1px at the top and the bottom so that neighbouring rows keep their borders apart.
+            let (fill, edge) = look::band(&look::palette());
+            pen.boxed(pen.r(frame.left - 4.0, y + 1.0, frame.right - frame.left + 8.0, block - 2.0), 9, fill, edge);
         }
         // The item's numbers and the totals first, then the mods as the item writes them: a
         // line between the two, plainer than the hairline after the implicits.
@@ -2348,9 +2552,10 @@ fn mod_rows(pen: &Pen<'_>, frame: &Frame, mut y: f32, check: &Check, face: &Face
             // The mark sits in the middle of all the lines of the mod.
             let mark_y = y + (block - ROW) / 2.0;
             if index == 0 && row.kind.as_deref().is_some_and(|kind| kind.contains("Desecrated")) {
-                desecrated_glyph(pen, frame.left + 15.0, mark_y + ROW / 2.0);
+                // Right of the tier text or badge (30 wide), inside the tier column.
+                desecrated_glyph(pen, frame.left + 38.5, mark_y + ROW / 2.0);
             }
-            if index == 0 && marker == Marker::Badge && special.is_none() {
+            if index == 0 && marker == Marker::Badge && special.is_none() && row.tier.is_some() {
                 // The tier itself is the badge: filled when the mod is searched.
                 let top = mark_y + (ROW - 17.0) / 2.0;
                 let (fill, edge, ink) = if on { (tone_gold(), tone_gold(), tone_night()) } else { (Color32::TRANSPARENT, tone_line(), tone_mute()) };
@@ -3048,7 +3253,7 @@ impl Special {
 
 /// How much of its way from the plate a text keeps when its row is not searched: what takes the
 /// text's colour to the quiet one, near enough.
-const QUIET: f32 = 0.58;
+const QUIET: f32 = 0.68;
 
 /// A tone as the row of a mod that is not searched has it: dimmed toward the plate as the usual
 /// text is when it turns quiet.
@@ -3603,6 +3808,11 @@ fn stack_body(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, now: i64, bea
             ("In divine", state::estimate_text(each / rate), "div")
         };
         y = rate_row(pen, frame, y, label, &amount, unit);
+    }
+    // The second game counts in exalted: what it is worth in chaos stands under the rest.
+    if let Some(chaos) = quote::in_chaos(quote, total.unwrap_or(each)) && quote::name_of(&check.item) != "Chaos Orb" {
+        let label = if total.is_some() { quote::stack_in_label(zenith_prices::Base::Chaos) } else { quote::each_in_label(zenith_prices::Base::Chaos) };
+        y = rate_row(pen, frame, y, label, &state::estimate_text(chaos), "chaos");
     }
     y += 8.0;
 

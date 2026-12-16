@@ -25,7 +25,7 @@ use zenith_core::Game;
 use zenith_core::matching::Slack;
 use crate::config::{Config, League};
 use crate::hotkeys::{Combo, QUIT};
-use crate::look::{self, MARKERS, THEMES};
+use crate::look::{self, Custom, Marker, BUILT_IN, MARKERS, THEMES, Theme};
 use crate::rebind::{Captured, Draft, DraftCommand, DraftSearch, capture};
 
 static OPEN: AtomicBool = AtomicBool::new(false);
@@ -67,7 +67,7 @@ fn t(text: impl Into<String>, size: f32, weight: f32, color: Color32) -> LayoutJ
         &text.into(),
         0.0,
         TextFormat {
-            font_id: FontId::new(size, FontFamily::Name("text-vf".into())),
+            font_id: FontId::new(size * look::scale(), FontFamily::Name(look::family(false, weight).into())),
             color,
             coords: VariationCoords::new([("wght", weight)]),
             ..Default::default()
@@ -109,7 +109,7 @@ fn field<'a>(text: &'a mut String, width: f32, hint_text: &str, color: Color32) 
     egui::TextEdit::singleline(text)
         .desired_width(width)
         .hint_text(hint(hint_text))
-        .font(FontId::new(BODY, FontFamily::Name("text-vf".into())))
+        .font(FontId::new(BODY * look::scale(), FontFamily::Name("text-vf".into())))
         .text_color(color)
         .margin(Margin::symmetric(8, 4))
 }
@@ -387,6 +387,11 @@ struct Window {
     height: f32,
     page: Page,
     mods: Mods,
+    /// The group being renamed: its place and its name as typed so far.
+    renaming: Option<(usize, String)>,
+    new_group: String,
+    /// The keys and searches this window last read or kept.
+    kept: crate::hotkeys::Hotkeys,
     mod_search: String,
     add_text: String,
     add_tag: MapTag,
@@ -398,22 +403,24 @@ impl Window {
     fn new(shot: Option<String>) -> Self {
         let mut config = *crate::CONFIG.lock().unwrap();
         if shot.is_some() {
-            (config.theme, config.marker) = (look::theme(), look::marker());
+            (config.theme, config.marker, config.font) = (look::theme(), look::marker(), look::font());
+            config.custom = Some(look::custom());
         }
         let mut draft = Draft::from_hotkeys(&crate::current_hotkeys().unwrap_or_default());
         if shot.is_some() {
             // What the capture shows: a command still without keys, and two searches.
-            draft.searches.push(DraftSearch { name: "Quality".into(), text: "\"Quality: +20%\"".into(), keys: Combo::parse("Ctrl + F6").ok() });
-            draft.searches.push(DraftSearch { name: "Ignite".into(), text: "\"!ents$|ur$|ced f\"".into(), keys: None });
+            draft.searches.push(DraftSearch { name: "Quality".into(), text: "\"Quality: +20%\"".into(), keys: Combo::parse("Ctrl + F6").ok(), group: String::new() });
+            draft.searches.push(DraftSearch { name: "Ignite".into(), text: "\"!ents$|ur$|ced f\"".into(), keys: None, group: "PoE 1".into() });
         }
         let league = config.league.map(|l| l.as_str().to_owned()).unwrap_or_default();
         let league_poe2 = config.league_poe2.map(|l| l.as_str().to_owned()).unwrap_or_default();
-        Self { draft, capturing: None, config, league, league_poe2, data: Task::new(), prices: Task::new(), page: Page::ALL[LAST_PAGE.load(SeqCst) as usize % Page::ALL.len()], mods: Mods::load(shot.is_some()), mod_search: String::new(), add_text: String::new(), add_tag: MapTag::Danger, shot, close: false, content: 0.0, chrome: 0.0, height: 0.0 }
+        Self { draft, capturing: None, config, league, league_poe2, data: Task::new(), prices: Task::new(), page: Page::ALL[LAST_PAGE.load(SeqCst) as usize % Page::ALL.len()], mods: Mods::load(GAME_SHOWN.lock().map_or(Game::Poe1, |game| *game), shot.is_some()), renaming: None, new_group: String::new(), kept: crate::current_hotkeys().unwrap_or_default(), mod_search: String::new(), add_text: String::new(), add_tag: MapTag::Danger, shot, close: false, content: 0.0, chrome: 0.0, height: 0.0 }
     }
 
     /// Keeps `config`: the panel takes the new look on its next frame, the file is written.
     fn apply(&mut self) {
         look::set(self.config.theme, self.config.marker);
+        self.config.apply_look();
         crate::check::set_slack(self.config.slack);
         let was_on = crate::STASH_SCROLL.load(SeqCst);
         if self.config.stash_scroll && !was_on && self.shot.is_none() {
@@ -430,14 +437,110 @@ impl Window {
 
     fn theme(&mut self, ui: &mut egui::Ui) {
         let mut theme = self.config.theme;
-        ui.horizontal_wrapped(|ui| {
-            for option in THEMES {
-                chip(ui, &mut theme, option, option.label());
+        ui.vertical(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                for option in THEMES {
+                    chip(ui, &mut theme, option, option.label());
+                }
+            });
+            if self.config.theme == Theme::Custom {
+                self.custom_colours(ui);
             }
         });
         if theme != self.config.theme {
+            // The first time, the colours start from the theme that was on.
+            if theme == Theme::Custom && self.config.custom.is_none() {
+                self.config.custom = Some(Custom::from_theme(self.config.theme));
+            }
             self.config.theme = theme;
             self.apply();
+        }
+    }
+
+    /// The three colours of the Custom theme, each with its word, and the built-in themes to start
+    /// them from.
+    fn custom_colours(&mut self, ui: &mut egui::Ui) {
+        let mut custom = self.config.custom.unwrap_or(Custom::DEFAULT);
+        let before = custom;
+        ui.horizontal(|ui| {
+            for (name, rgb) in [("Background", &mut custom.background), ("Text", &mut custom.text), ("Accent", &mut custom.accent)] {
+                ui.color_edit_button_srgb(rgb);
+                ui.label(hint(name));
+                ui.add_space(8.0);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(hint("Copy from"));
+            for option in BUILT_IN {
+                if ui.add(egui::Button::new(t(option.label(), 13.5, 600.0, look::palette().star)).min_size(Vec2::new(0.0, 22.0))).clicked() {
+                    custom = Custom::from_theme(option);
+                }
+            }
+        });
+        if custom != before {
+            self.config.custom = Some(custom);
+            self.apply();
+        }
+    }
+
+    fn font(&mut self, ui: &mut egui::Ui) {
+        let mut font = self.config.font;
+        ui.horizontal_wrapped(|ui| {
+            for option in look::available_fonts() {
+                chip(ui, &mut font, *option, option.label());
+            }
+        });
+        if font != self.config.font {
+            self.config.font = font;
+            self.apply();
+            // Both windows draw with the new face from their next pass.
+            crate::panel::install_fonts(ui.ctx());
+            if let Some(ctx) = crate::CTX.get() {
+                crate::panel::install_fonts(ctx);
+            }
+        }
+    }
+
+    /// Three rows as the panel draws them in the chosen style, so that the styles can be told
+    /// apart at once: two searched and one not.
+    fn marker_preview(&self, ui: &mut egui::Ui) {
+        let p = look::palette();
+        let marker = self.config.marker;
+        let (row, width) = (26.0, 360.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row * 3.0 + 8.0), egui::Sense::hover());
+        let paint = ui.painter();
+        paint.rect_filled(rect, CornerRadius::same(10), p.plate);
+        paint.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, p.hair), egui::StrokeKind::Inside);
+        let rows = [("T1", "+94 to maximum Life", true), ("T3", "+31% to Cold Resistance", true), ("T5", "+12 to Strength", false)];
+        for (i, (tier, text, on)) in rows.into_iter().enumerate() {
+            let top = rect.top() + 4.0 + row * i as f32;
+            let strip = egui::Rect::from_min_size(egui::pos2(rect.left() + 6.0, top), Vec2::new(width - 12.0, row));
+            let mid = top + row / 2.0;
+            if on && marker == Marker::Band {
+                let (fill, edge) = look::band(&p);
+                let band = strip.shrink2(Vec2::new(0.0, 1.0));
+                paint.rect_filled(band, CornerRadius::same(7), fill);
+                paint.rect_stroke(band, CornerRadius::same(7), Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+            }
+            if on && marker == Marker::Bar {
+                let bar = egui::Rect::from_center_size(egui::pos2(strip.left() + 3.0, mid), Vec2::new(3.0, 18.0));
+                paint.rect_filled(bar, CornerRadius::same(2), p.gold);
+            }
+            let tier_x = strip.left() + 12.0;
+            let tone = if on { p.star } else { p.mute };
+            if marker == Marker::Badge {
+                let pill = egui::Rect::from_center_size(egui::pos2(tier_x + 15.0, mid), Vec2::new(30.0, 17.0));
+                paint.rect_filled(pill, CornerRadius::same(9), if on { p.gold } else { egui::Color32::TRANSPARENT });
+                paint.rect_stroke(pill, CornerRadius::same(9), Stroke::new(1.0, if on { p.gold } else { p.line }), egui::StrokeKind::Inside);
+                let g = paint.layout_job(t(tier, 11.5, 700.0, if on { p.night } else { p.mute }));
+                paint.galley(egui::pos2(pill.center().x - g.size().x / 2.0, mid - g.size().y / 2.0), g, p.star);
+            } else {
+                let g = paint.layout_job(t(tier, 11.5, 700.0, if on { p.gold } else { p.mute }));
+                paint.galley(egui::pos2(tier_x, mid - g.size().y / 2.0), g, p.star);
+            }
+            let weight = if on && marker == Marker::Plain { 600.0 } else { 400.0 };
+            let g = paint.layout_job(t(text, 13.5, weight, tone));
+            paint.galley(egui::pos2(tier_x + 40.0, mid - g.size().y / 2.0), g, p.star);
         }
     }
 
@@ -609,23 +712,100 @@ impl Window {
         if self.draft.has_conflict() {
             ui.label(t("Two bindings share their keys: not saved", 13.5, 600.0, RED));
         }
-        // Kept and applied at once, but not while a text is being typed.
-        let typing = ui.ctx().memory(|memory| memory.focused()).is_some();
-        if !typing
-            && self.shot.is_none()
-            && let Some(kept) = self.draft.to_hotkeys()
-            && crate::current_hotkeys().as_ref() != Some(&kept)
+    }
+
+    /// The keys, the commands and the searches are kept and applied at once, whatever page they
+    /// were changed on, but not while a text is being typed.
+    fn keep_draft(&mut self, ui: &egui::Ui) {
+        if self.shot.is_some() || ui.ctx().memory(|memory| memory.focused()).is_some() || self.capturing.is_some() {
+            return;
+        }
+        let now = crate::current_hotkeys().unwrap_or_default();
+        if now != self.kept {
+            // Changed from outside this window: a search added from the quick menu.
+            self.draft = Draft::from_hotkeys(&now);
+            self.kept = now;
+        } else if let Some(kept) = self.draft.to_hotkeys()
+            && kept != now
         {
+            self.kept = kept.clone();
             crate::set_hotkeys(kept);
         }
     }
 
-    /// The saved searches: name, text, key.
+    /// The saved searches by group: name, text, key, group.
     fn searches(&mut self, ui: &mut egui::Ui) {
         let p = look::palette();
+        // The searches in no group first, when there are some or there is no group at all.
+        let loose = self.draft.search_groups.is_empty() || self.draft.searches.iter().any(|search| search.group.is_empty());
+        if loose {
+            Self::section(ui, "No group");
+            self.search_rows(ui, "");
+            let groups = self.draft.search_groups.clone();
+            if !groups.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(hint("Move them all to"));
+                    for group in &groups {
+                        if ui.button(label(group)).clicked() {
+                            for search in self.draft.searches.iter_mut().filter(|search| search.group.is_empty()) {
+                                search.group = group.clone();
+                            }
+                        }
+                    }
+                });
+            }
+        }
+        let mut drop_group = None;
+        for at in 0..self.draft.search_groups.len() {
+            let group = self.draft.search_groups[at].clone();
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                // Renamed once the field is left: its searches follow.
+                let mut name = match &self.renaming {
+                    Some((place, name)) if *place == at => name.clone(),
+                    _ => group.clone(),
+                };
+                let response = ui.add(field(&mut name, 150.0, "Group", p.gold_hi));
+                if response.changed() {
+                    self.renaming = Some((at, name));
+                }
+                if response.lost_focus()
+                    && let Some((_, name)) = self.renaming.take()
+                {
+                    self.draft.rename_group(at, &name);
+                }
+                if ui.add(egui::Button::new(t("\u{00d7}", 17.0, 600.0, p.star)).min_size(Vec2::new(24.0, 24.0))).on_hover_text(hint("Remove the group; its searches stay")).clicked() {
+                    drop_group = Some(at);
+                }
+            });
+            self.search_rows(ui, &group);
+        }
+        if let Some(at) = drop_group {
+            self.draft.remove_group(at);
+            self.renaming = None;
+        }
+        ui.add_space(18.0);
+        ui.horizontal(|ui| {
+            let response = ui.add(field(&mut self.new_group, 150.0, "New group", p.star));
+            let entered = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            let name = crate::stashsearch::group_name(&self.new_group);
+            let free = name.as_ref().is_some_and(|name| !self.draft.search_groups.contains(name));
+            if (ui.add_enabled(free, egui::Button::new(label("Add a group"))).clicked() || entered && free)
+                && let Some(name) = name
+            {
+                self.draft.search_groups.push(name);
+                self.new_group.clear();
+            }
+        });
+    }
+
+    /// The searches of one group, and the button that adds one to it.
+    fn search_rows(&mut self, ui: &mut egui::Ui, group: &str) {
+        let p = look::palette();
         let clashes = self.draft.conflicts();
+        let groups = self.draft.search_groups.clone();
         let mut drop_search = None;
-        for at in 0..self.draft.searches.len() {
+        for at in (0..self.draft.searches.len()).filter(|at| self.draft.searches[*at].group == group).collect::<Vec<_>>() {
             ui.horizontal(|ui| {
                 let search = &mut self.draft.searches[at];
                 let usable = crate::keys::is_command_text(&search.text);
@@ -633,6 +813,14 @@ impl Window {
                 ui.add(field(&mut search.text, 170.0, "Search", if usable { p.star } else { RED }));
                 let keys = search.keys;
                 self.combo_button(ui, Slot::Search(at), keys, clashes.searches[at]);
+                let search = &mut self.draft.searches[at];
+                let shown = if search.group.is_empty() { "No group" } else { search.group.as_str() };
+                egui::ComboBox::from_id_salt(("search-group", at)).width(96.0).selected_text(hint(shown)).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut search.group, String::new(), label("No group"));
+                    for name in &groups {
+                        ui.selectable_value(&mut search.group, name.clone(), label(name));
+                    }
+                });
                 if ui.add(egui::Button::new(t("\u{00d7}", 17.0, 600.0, p.star)).min_size(Vec2::new(24.0, 24.0))).clicked() {
                     drop_search = Some(at);
                 }
@@ -643,7 +831,7 @@ impl Window {
             self.capturing = None;
         }
         if ui.button(label("Add a search")).clicked() {
-            self.draft.searches.push(DraftSearch { name: String::new(), text: String::new(), keys: None });
+            self.draft.searches.push(DraftSearch { name: String::new(), text: String::new(), keys: None, group: group.to_owned() });
         }
     }
 
@@ -773,17 +961,34 @@ impl Window {
             }
             Page::Appearance => {
                 Self::row(ui, "Theme", &mut |ui| self.theme(ui));
-                Self::row(ui, "Searched mods", &mut |ui| self.marker(ui));
+                Self::row(ui, "Font", &mut |ui| self.font(ui));
+                Self::row(ui, "Searched mods", &mut |ui| {
+                    ui.vertical(|ui| {
+                        self.marker(ui);
+                        self.marker_preview(ui);
+                    });
+                });
             }
             Page::Hotkeys => self.hotkeys(ui),
             Page::Stash => self.searches(ui),
             Page::MapFilter => self.map_filter(ui),
         }
+        self.keep_draft(ui);
     }
 
     /// The map mods the player tagged: filter, retag, remove, add.
     fn map_filter(&mut self, ui: &mut egui::Ui) {
         let p = look::palette();
+        // The tags of each game are its own: no mod of a map is one of a waystone.
+        let mut game = self.mods.game;
+        ui.horizontal(|ui| {
+            chip(ui, &mut game, Game::Poe1, "PoE 1 maps");
+            chip(ui, &mut game, Game::Poe2, "PoE 2 waystones");
+        });
+        if game != self.mods.game {
+            self.mods = Mods::load(game, self.shot.is_some());
+        }
+        ui.add_space(6.0);
         let entries = self.mods.entries();
         ui.horizontal(|ui| {
             ui.add(field(&mut self.mod_search, 260.0, "Search the list", p.star));
@@ -823,7 +1028,7 @@ impl Window {
             }
         });
         if let Some((text, tag)) = change {
-            self.mods.set(&text, tag, self.shot.is_none());
+            self.mods.set(&text, tag);
         }
     }
 }
@@ -871,6 +1076,15 @@ impl Page {
 /// The page shown last, kept while the app runs.
 static LAST_PAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
+/// The game the map filter opens on: the one being played when the window was asked for.
+static GAME_SHOWN: Mutex<Game> = Mutex::new(Game::Poe1);
+
+pub fn set_game(game: Game) {
+    if let Ok(mut shown) = GAME_SHOWN.lock() {
+        *shown = game;
+    }
+}
+
 /// `--settings-page name`: the page the next window opens on.
 pub fn set_page(name: &str) {
     if let Some(page) = Page::of_name(name) {
@@ -916,41 +1130,49 @@ fn tag_colour(tag: MapTag) -> Color32 {
 
 const TAGS: [MapTag; 3] = [MapTag::Good, MapTag::Warning, MapTag::Danger];
 
-/// The map mods store with where it is kept.
+/// The tags of one game: the ones the panel uses, or made up ones for a capture.
 struct Mods {
-    store: crate::maps::MapMods,
-    path: std::path::PathBuf,
+    game: Game,
+    sample: Option<crate::maps::MapMods>,
 }
 
 impl Mods {
-    fn load(sample: bool) -> Self {
-        // Where the store keeps its file (its own helper is private).
-        let path = crate::config::data_dir().join("map-mods.json");
-        let mut store = if sample { crate::maps::MapMods::default() } else { crate::maps::MapMods::load() };
-        if sample {
-            use crate::maps::Tag;
+    fn load(game: Game, sample: bool) -> Self {
+        let sample = sample.then(|| {
+            let mut store = crate::maps::MapMods::default();
             for (text, tag) in [
-                ("Monsters deal #% extra Physical Damage as Fire", Tag::Danger),
-                ("Players cannot regenerate Life, Mana or Energy Shield", Tag::Danger),
-                ("Monsters have #% increased Area of Effect", Tag::Danger),
-                ("#% increased Quantity of Items found in this Area", Tag::Good),
-                ("#% increased Pack Size", Tag::Good),
-                ("Area has #% increased Monster Life", Tag::Good),
+                ("Monsters deal #% extra Physical Damage as Fire", MapTag::Danger),
+                ("Players cannot regenerate Life, Mana or Energy Shield", MapTag::Danger),
+                ("Monsters have #% increased Area of Effect", MapTag::Danger),
+                ("#% increased Quantity of Items found in this Area", MapTag::Good),
+                ("#% increased Pack Size", MapTag::Good),
+                ("Area has #% increased Monster Life", MapTag::Good),
             ] {
                 store.set(text, Some(tag));
             }
-        }
-        Self { store, path }
+            store
+        });
+        Self { game, sample }
     }
 
     fn entries(&self) -> Vec<(String, MapTag)> {
-        self.store.entries()
+        match &self.sample {
+            Some(store) => store.entries(),
+            None => crate::maps::with_store(self.game, |store| store.entries()),
+        }
     }
 
-    fn set(&mut self, text: &str, tag: Option<MapTag>, write: bool) {
-        self.store.set(text, tag);
-        if write && let Err(error) = self.store.save(&self.path) {
-            println!("map filter not saved: {error}");
+    fn set(&mut self, text: &str, tag: Option<MapTag>) {
+        if let Some(store) = &mut self.sample {
+            store.set(text, tag);
+            return;
+        }
+        let saved = crate::maps::with_store(self.game, |store| {
+            store.set(text, tag);
+            store.save(&crate::maps::file(self.game))
+        });
+        if let Err(error) = saved {
+            log!("map mods: the tags cannot be written: {error}");
         }
     }
 }
@@ -975,8 +1197,8 @@ fn style(ui: &mut egui::Ui) {
         widget.fg_stroke = Stroke::new(1.0, p.star);
     }
     style.spacing.button_padding = Vec2::new(12.0, 5.0);
-    style.text_styles.insert(egui::TextStyle::Body, FontId::new(BODY, FontFamily::Name("text-vf".into())));
-    style.text_styles.insert(egui::TextStyle::Button, FontId::new(BODY, FontFamily::Name("text-vf".into())));
+    style.text_styles.insert(egui::TextStyle::Body, FontId::new(BODY * look::scale(), FontFamily::Name("text-vf".into())));
+    style.text_styles.insert(egui::TextStyle::Button, FontId::new(BODY * look::scale(), FontFamily::Name("text-vf".into())));
     style.spacing.item_spacing = Vec2::new(6.0, 6.0);
     // A thin bar that is always there, so that content below the fold is seen to exist.
     style.spacing.scroll = egui::style::ScrollStyle {

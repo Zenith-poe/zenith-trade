@@ -1,20 +1,12 @@
 ## What's new
 
-**A new item preview.** Hover a listing to see the item: more room, a fine line between mods, and Path of Exile 2 items in that game's own frames. Influence mods (Path of Exile 1) and desecrated mods (Path of Exile 2) stand out on their own ground. Hold Alt for tiers and roll ranges.
+**Your own theme.** Settings > Appearance has a Custom theme: pick the background, the text and the accent colour. You can choose the font too, and a preview shows how searched mods will look.
 
-<table align="center">
-<tr><th>Path of Exile 1: Shaper item</th><th>Path of Exile 2: desecrated item</th></tr>
-<tr valign="top">
-<td><img src="https://raw.githubusercontent.com/Zenith-poe/zenith-trade/v0.2.6/.github/item-poe1.png" alt="Item preview of a Shaper Vaal Regalia, its two Shaper mods on a red ground" width="360"></td>
-<td><img src="https://raw.githubusercontent.com/Zenith-poe/zenith-trade/v0.2.6/.github/item-poe2.png" alt="Item preview of a Vile Robe in the Path of Exile 2 frame, its desecrated mod on a green ground" width="360"></td>
-</tr>
-</table>
-
-- **PoE 2:** the preview shows the runes in their sockets, what they give, and the skill a weapon grants.
-- **PoE 2:** a mod that gives two stats is searched as two rows, one per stat.
-- **PoE 2:** "Exceptional" bases are recognised, and weapons and armour above 20% quality are searched with their quality.
-- **Uniques:** while the trade site makes you wait, the cached poe.ninja price stays on screen.
-- The exchange rate at the top right remembers what you picked (divine or chaos).
+- **Quick menu:** it stays open until you close it, and you can drag it where you want.
+- **Stash searches:** sort them into groups (PoE 1, PoE 2, anything you like) and add one on the spot with "+".
+- **PoE 2:** the map filter now reads waystones, and each game keeps its own list of mods.
+- **PoE 2:** currency prices are shown in chaos too.
+- Outlines, grey text, the league and the exchange rate are easier to read in every theme.
 
 ## Install
 

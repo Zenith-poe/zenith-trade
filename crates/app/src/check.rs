@@ -1126,6 +1126,12 @@ pub enum Action {
     RunSearch(usize),
     /// Opens the Settings window on the saved searches.
     EditSearches,
+    /// Lists the searches of the group at this place, or all of them.
+    PickGroup(Option<usize>),
+    /// Opens the small form that adds a search or a group, or closes it.
+    Add(crate::menu::Adding),
+    /// Keeps what the form holds.
+    KeepAdded,
 }
 
 /// What is to be done outside the check once an action is applied.
@@ -1287,7 +1293,7 @@ pub fn apply(check: &mut Check, action: &Action) -> Effect {
         }
         Action::OpenTradeSite => return check.trade_url().map_or(Effect::None, Effect::Open),
         Action::Close => return Effect::Close,
-        Action::Launch(_) | Action::RunSearch(_) | Action::EditSearches | Action::UpdateLine => return Effect::None,
+        Action::Launch(_) | Action::RunSearch(_) | Action::EditSearches | Action::PickGroup(_) | Action::Add(_) | Action::KeepAdded | Action::UpdateLine => return Effect::None,
     }
     if before != (check.filters.clone(), check.options, check.not.clone(), check.pure.clone(), check.any_count()) {
         check.stale = true;

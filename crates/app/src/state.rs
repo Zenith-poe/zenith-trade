@@ -47,8 +47,8 @@ pub enum View {
     Maps(crate::maps::MapView),
     /// The quick menu: a row of tools.
     Launcher,
-    /// The saved searches, by title, one button each.
-    Searches(Vec<String>),
+    /// The quick menu with the saved searches open under it.
+    Searches(crate::menu::Board),
 }
 
 /// What a check reports as it goes.
@@ -1693,8 +1693,8 @@ pub fn report(view: &View, now: i64) -> String {
         View::Item(check) => check,
         View::Launcher => return "quick menu
 ".to_owned(),
-        View::Searches(titles) => return format!("saved searches: {}
-", titles.join(", ")),
+        View::Searches(board) => return format!("saved searches: {}
+", board.rows.iter().map(|(_, title)| title.as_str()).collect::<Vec<_>>().join(", ")),
         View::Maps(maps) => return format!("map: {} (tier {:?}), {} mods, {} dangerous
 ", maps.name, maps.tier, maps.mods.len(), maps.danger_count()),
     };

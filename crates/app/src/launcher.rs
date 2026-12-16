@@ -47,7 +47,7 @@ pub fn target(index: usize) -> Option<Target> {
 }
 
 /// Most searches the widget lists.
-pub const MAX_SEARCHES: usize = 16;
+pub const MAX_SEARCHES: usize = 24;
 /// Buttons side by side in the widget.
 pub const COLUMNS: usize = 2;
 

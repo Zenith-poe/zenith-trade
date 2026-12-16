@@ -94,7 +94,7 @@ pub fn woff_to_sfnt(woff: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Ascender and descender per em, from `hhea` and `head`.
-fn metrics(sfnt: &[u8]) -> Option<(f32, f32)> {
+pub(crate) fn metrics(sfnt: &[u8]) -> Option<(f32, f32)> {
     let n = be16(sfnt, 4)? as usize;
     let table = |tag: &[u8; 4]| {
         (0..n).find_map(|i| {

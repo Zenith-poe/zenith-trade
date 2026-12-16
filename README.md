@@ -12,9 +12,9 @@ Hover an item, press a key, and a small panel next to the item tells you what it
 - **Filters you can tune in place:** each mod with its tier, minimum and maximum, a roll slider, pseudo totals (resistances, attributes, life), exclude a mod, "any N of these", pure tier, item level, quality, links, corrupted, influences, Foulborn, fractured base.
 - **Currency and stackables** priced at once from a cached price list, with the 7-day trend and live bulk offers.
 - **Map mods** (`Alt+D`): tag each map mod good, warning or danger, once, and see them on every map.
-- **Quick menu** (`Shift+Space`): saved stash searches as buttons, map filter, settings.
+- **Quick menu** (`Shift+Space`): saved stash searches as buttons, in groups of your own, map filter (maps and waystones), settings.
 - **Chat and stash keys:** `/hideout` and other commands on a key, `Ctrl+wheel` to change stash tab without zooming the camera, wiki page of the item.
-- **Choices that stick:** buyout mode, currency, listing age; themes; every key can be changed.
+- **Choices that stick:** buyout mode, currency, listing age; themes, or your own colours and font; every key can be changed.
 - **Updates itself** from the releases of this repository.
 
 ## Item preview

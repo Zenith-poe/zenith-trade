@@ -227,6 +227,12 @@ pub fn stack_total(each: f64, stack: Option<(u32, u32)>) -> Option<f64> {
     stack.filter(|(held, _)| *held > 1).map(|(held, _)| each * f64::from(held))
 }
 
+/// An amount of the list's base in chaos, at the list's own price of a Chaos Orb; nothing when
+/// the list already counts in chaos or does not price that orb.
+pub fn in_chaos(quote: &Quote, amount: f64) -> Option<f64> {
+    quote.chaos.filter(|price| *price > 0.0).map(|price| amount / price)
+}
+
 /// "27": how many of the item one divine buys; only for an item that costs less than one divine.
 pub fn divine_buys(each: f64, divine: Option<f64>) -> Option<String> {
     let rate = divine.filter(|rate| *rate > 0.0)?;

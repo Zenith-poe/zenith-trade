@@ -19,14 +19,14 @@ use serde_json::{Map, Value};
 use zenith_trade::{Currency, Listed, Status};
 
 use crate::check::{Options, STATUSES, Setting};
-use crate::look::{Marker, Theme};
+use crate::look::{Custom, Font, Marker, Theme};
 use zenith_core::matching::Slack;
 
 /// Names the file of the settings, in place of the one in the data folder.
 pub const VARIABLE: &str = "ZENITH_CONFIG";
 
 /// The keys of the file that are written from here. Every other key is left as it is.
-const OWN_KEYS: [&str; 12] = ["status", "currency", "listed", "stash_scroll", "map_bulk", "theme", "marker", "league", "league_poe2", "default_min", "item_cards", "rate_in_chaos"];
+const OWN_KEYS: [&str; 14] = ["status", "currency", "listed", "stash_scroll", "map_bulk", "theme", "marker", "league", "league_poe2", "default_min", "item_cards", "rate_in_chaos", "custom_theme", "font"];
 
 /// How "any" is written for a setting that is pinned to no value at all.
 const ANY: &str = "any";
@@ -75,6 +75,10 @@ pub struct Config {
     pub theme: Theme,
     /// How a searched mod is marked; the edge bar when the file says nothing.
     pub marker: Marker,
+    /// The three colours of the Custom theme; none saved when the file says nothing.
+    pub custom: Option<Custom>,
+    /// The typeface; Manrope when the file says nothing.
+    pub font: Font,
     /// The league to price in, in place of the current trade league.
     pub league: Option<League>,
     /// The same for PoE 2.
@@ -98,7 +102,7 @@ impl Default for Config {
 
 impl Config {
     /// Nothing pinned, and the stash scroll on: what no file gives.
-    pub const NONE: Self = Self { status: None, currency: None, listed: None, stash_scroll: true, map_bulk: false, theme: Theme::Forge, marker: Marker::Bar, league: None, league_poe2: None, slack: Slack::Exact, item_cards: false, rate_in_chaos: false };
+    pub const NONE: Self = Self { status: None, currency: None, listed: None, stash_scroll: true, map_bulk: false, theme: Theme::Forge, marker: Marker::Bar, custom: None, font: Font::Manrope, league: None, league_poe2: None, slack: Slack::Exact, item_cards: false, rate_in_chaos: false };
 
     pub fn pinned(&self, setting: Setting) -> bool {
         match setting {
@@ -145,6 +149,12 @@ impl Config {
         *self != before
     }
 
+    /// Hands the Custom colours and the font to the painter, for what is not set by `look::set`.
+    pub fn apply_look(&self) {
+        crate::look::set_custom(self.custom.unwrap_or(Custom::DEFAULT));
+        crate::look::set_font(self.font);
+    }
+
     /// What a new check starts from: the pinned values over the ones it has.
     pub fn apply(&self, options: &mut Options) {
         if let Some(status) = self.status {
@@ -183,6 +193,16 @@ impl Config {
         }
         if self.marker != Marker::Bar {
             pins.insert("marker".into(), Value::from(self.marker.key()));
+        }
+        if let Some(custom) = self.custom {
+            let mut colours = Map::new();
+            colours.insert("background".into(), Value::from(Custom::hex(custom.background)));
+            colours.insert("text".into(), Value::from(Custom::hex(custom.text)));
+            colours.insert("accent".into(), Value::from(Custom::hex(custom.accent)));
+            pins.insert("custom_theme".into(), Value::Object(colours));
+        }
+        if self.font != Font::Manrope {
+            pins.insert("font".into(), Value::from(self.font.key()));
         }
         if let Some(league) = self.league {
             pins.insert("league".into(), Value::from(league.as_str()));
@@ -279,6 +299,20 @@ impl Config {
                     config.marker = marker.unwrap_or(Marker::Bar);
                     marker.is_some()
                 }
+                // Three `#RRGGBB` words; one that is not read leaves the whole object out.
+                "custom_theme" => {
+                    let colour = |name: &str| value.get(name).and_then(Value::as_str).and_then(Custom::parse_hex);
+                    config.custom = match (colour("background"), colour("text"), colour("accent")) {
+                        (Some(background), Some(text), Some(accent)) => Some(Custom { background, text, accent }),
+                        _ => None,
+                    };
+                    config.custom.is_some()
+                }
+                "font" => {
+                    let font = value.as_str().and_then(Font::from_key);
+                    config.font = font.unwrap_or(Font::Manrope);
+                    font.is_some()
+                }
                 // Percent under the value: 5, 10 or 20; anything else is exact.
                 "default_min" => {
                     let slack = value.as_u64().and_then(|n| Slack::ALL.into_iter().find(|s| u64::from(s.percent()) == n));
@@ -328,6 +362,7 @@ impl Config {
                     log!("settings: {} has a value that is not understood, ignored: {entry}", path.display());
                 }
                 crate::check::set_slack(config.slack);
+                config.apply_look();
                 config
             }
             Err(reason) => {
