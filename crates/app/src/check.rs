@@ -1080,6 +1080,8 @@ pub enum Action {
     ToggleItemCards,
     /// The divine rate of the header in chaos or in exalted: a setting, saved at once.
     ToggleRate,
+    /// A stack priced whole or by the piece: a setting, saved at once.
+    ToggleEach,
     SetItemLevel(Option<u32>),
     SetQuality(Option<u32>),
     SetLinks(Option<u32>),
@@ -1236,7 +1238,7 @@ pub fn apply(check: &mut Check, action: &Action) -> Effect {
             })
         }
         Action::ToggleHidden => check.reveal = !check.reveal,
-        Action::ToggleItemCards | Action::ToggleRate => {}
+        Action::ToggleItemCards | Action::ToggleRate | Action::ToggleEach => {}
         Action::ToggleBase => {
             // Only a base the site knows can be asked for.
             if matches!(&check.plan, Plan::Gear { base: Some(_), .. } | Plan::Exact { base: Some(_), .. }) {

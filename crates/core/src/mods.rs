@@ -198,7 +198,8 @@ fn parse_brace_line(line: &str) -> Option<Mod> {
     let inner = inner.strip_suffix('}').unwrap_or(inner).trim();
     let (wording, rest) = match inner.split_once("Modifier") {
         Some((wording, rest)) => (wording.trim(), rest.trim_start()),
-        None => (inner, ""),
+        // `Corruption Enhancement — Speed` has no such word: its tags start at the dash.
+        None => inner.find('—').map_or((inner, ""), |dash| (inner[..dash].trim_end(), &inner[dash..])),
     };
 
     let mut known = wording;
@@ -210,7 +211,7 @@ fn parse_brace_line(line: &str) -> Option<Mod> {
         "Suffix" => ModKind::Suffix,
         "Unique" => ModKind::Unique,
         // PoE 2 writes the enchant group `Enhancement`.
-        "Enchant" | "Enhancement" => ModKind::Enchant,
+        "Enchant" | "Enhancement" | "Corruption Enhancement" => ModKind::Enchant,
         // An implicit that corrupting the item gave it.
         "Implicit" | "Corruption Implicit" => ModKind::Implicit,
         _ => ModKind::Other(wording.to_string()),
@@ -244,7 +245,7 @@ fn parse_brace_line(line: &str) -> Option<Mod> {
         crafted,
         fractured,
         desecrated,
-        corruption: known.starts_with("Corruption") && known.ends_with("Implicit"),
+        corruption: matches!(known, "Corruption Implicit" | "Corruption Enhancement"),
         lines: Vec::new(),
     })
 }

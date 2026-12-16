@@ -422,3 +422,46 @@ pub fn wanted(hotkeys: &Hotkeys, front: Front, game_hotkeys: bool) -> Vec<(Purpo
     }
     wanted
 }
+
+/// How the keyboard repeats a key that is held, in ms: the wait before the first repeat, then
+/// the time between two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Repeat {
+    pub delay: u32,
+    pub every: u32,
+}
+
+impl Repeat {
+    /// From the two settings of Windows: the delay, 0 to 3 for 250 to 1000 ms, and the speed, 0
+    /// to 31 for 2.5 to 30 repeats a second.
+    pub fn from_settings(delay: u32, speed: u32) -> Self {
+        Self { delay: 250 * (delay.min(3) + 1), every: (1000.0 / (2.5 + 27.5 * speed.min(31) as f32 / 31.0)) as u32 }
+    }
+}
+
+/// Tells a press of a hotkey from the repeats of a key that is still held. Windows does it by
+/// itself (`MOD_NOREPEAT`) as long as it believes the key down; once the key was released for
+/// the game's sake (`copy::release`), each repeat comes as a press.
+#[derive(Debug)]
+pub struct Presses {
+    /// The last hotkey, when it came, and whether it was a repeat itself.
+    last: Option<(i32, u32, bool)>,
+}
+
+impl Presses {
+    pub const fn new() -> Self {
+        Self { last: None }
+    }
+
+    /// Whether hotkey `id`, coming at `time` (ms), is a repeat of the one before. The first
+    /// repeat is known by coming right when the keyboard's delay is over, the next ones by how
+    /// close they are.
+    pub fn is_repeat(&mut self, id: i32, time: u32, repeat: Repeat) -> bool {
+        let repeated = self.last.is_some_and(|(last, at, repeating)| {
+            let gap = time.wrapping_sub(at);
+            last == id && if repeating { gap < (repeat.every * 3 / 2).max(100) } else { (repeat.delay * 3 / 4..=repeat.delay * 5 / 4).contains(&gap) }
+        });
+        self.last = Some((id, time, repeated));
+        repeated
+    }
+}

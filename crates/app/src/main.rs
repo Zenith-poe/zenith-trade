@@ -1207,6 +1207,24 @@ fn quit() -> ! {
     std::process::exit(EXIT_CODE.load(SeqCst));
 }
 
+/// First thing on a hotkey that works on the item under the cursor: the game is told its key is
+/// up, so that the character does not walk. Says whether this is only the key still held, whose
+/// repeats then come as presses. The chat commands and the saved searches are left as they are.
+fn held_back(id: i32, key: u16, time: u32) -> bool {
+    static PRESSES: Mutex<hotkeys::Presses> = Mutex::new(hotkeys::Presses::new());
+    if key == 0 || !matches!(id, ID_TOGGLE | ID_MAPS | ID_WIKI | ID_CRAFT_ODDS | ID_SETTINGS) {
+        return false;
+    }
+    copy::release(key);
+    let setting = |which: SYSTEM_PARAMETERS_INFO_ACTION, usual: u32| {
+        let mut value = usual;
+        let _ = unsafe { SystemParametersInfoW(which, 0, Some(&mut value as *mut u32 as *mut c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+        value
+    };
+    let repeat = hotkeys::Repeat::from_settings(setting(SPI_GETKEYBOARDDELAY, 1), setting(SPI_GETKEYBOARDSPEED, 31));
+    PRESSES.lock().unwrap().is_repeat(id, time, repeat)
+}
+
 /// Called from winit's message loop for every WM_HOTKEY posted to the main thread.
 fn on_hotkey(id: i32) {
     let t0 = Instant::now();
@@ -1589,6 +1607,18 @@ fn act(action: Action, budget: Budget) {
             *config
         };
         log!("divine rate in {}", if config.rate_in_chaos { "chaos" } else { "the base orb" });
+        save_config(config);
+        if let Some(ctx) = CTX.get() {
+            ctx.request_repaint();
+        }
+        return;
+    }
+    if action == Action::ToggleEach {
+        let config = {
+            let mut config = CONFIG.lock().unwrap();
+            config.price_each = !config.price_each;
+            *config
+        };
         save_config(config);
         if let Some(ctx) = CTX.get() {
             ctx.request_repaint();
@@ -2587,7 +2617,13 @@ fn run() -> eframe::Result {
                 return false;
             }
             match msg.message {
-                WM_HOTKEY => on_hotkey(msg.wParam.0 as i32),
+                WM_HOTKEY => {
+                    // The key itself is in the message; a hotkey this program posts has none.
+                    let (id, key) = (msg.wParam.0 as i32, (msg.lParam.0 >> 16) as u16);
+                    if !held_back(id, key, msg.time) {
+                        on_hotkey(id);
+                    }
+                }
                 // From the mouse hook thread.
                 WM_OUTSIDE_CLICK => on_outside_click(msg.wParam.0 as u64, unpack_point(msg.lParam)),
                 WM_HOOK_STATE => on_hook_state(msg.wParam.0, msg.lParam.0),

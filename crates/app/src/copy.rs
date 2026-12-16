@@ -226,6 +226,16 @@ pub fn ctrl_is_held() -> bool {
     unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 }
 }
 
+/// Tells the game that the key of a hotkey is up again, when it is still down. Registering a
+/// hotkey keeps the press from the game, but not the state of the key, which the game reads to
+/// move the character: with D as a movement key, Ctrl+D would walk away from the item. Only a
+/// release is sent, of a key the player holds, and only to the game.
+pub fn release(vk: u16) {
+    if vk != 0 && unsafe { GetAsyncKeyState(i32::from(vk)) } < 0 && foreground_is_game() {
+        send(&[Stroke { vk, down: false }]);
+    }
+}
+
 /// The modifier keys that are down at this moment, each side of the keyboard apart. Reads the
 /// keyboard's state. Sends nothing.
 fn held_modifiers() -> Vec<u16> {

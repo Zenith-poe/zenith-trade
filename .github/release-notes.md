@@ -1,12 +1,8 @@
 ## What's new
 
-**Your own theme.** Settings > Appearance has a Custom theme: pick the background, the text and the accent colour. You can choose the font too, and a preview shows how searched mods will look.
-
-- **Quick menu:** it stays open until you close it, and you can drag it where you want.
-- **Stash searches:** sort them into groups (PoE 1, PoE 2, anything you like) and add one on the spot with "+".
-- **PoE 2:** the map filter now reads waystones, and each game keeps its own list of mods.
-- **PoE 2:** currency prices are shown in chaos too.
-- Outlines, grey text, the league and the exchange rate are easier to read in every theme.
+- **PoE 2:** corrupted items are searched correctly. What the corruption gave is now recognised, marked in red and ticked from the start.
+- **Keyboard movement (WASD):** `Ctrl + D` no longer walks your character away from the item.
+- **Stacks:** a switch beside the price shows the price of one or of the whole stack, and remembers your choice.
 
 ## Install
 

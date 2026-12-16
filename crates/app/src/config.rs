@@ -26,7 +26,7 @@ use zenith_core::matching::Slack;
 pub const VARIABLE: &str = "ZENITH_CONFIG";
 
 /// The keys of the file that are written from here. Every other key is left as it is.
-const OWN_KEYS: [&str; 14] = ["status", "currency", "listed", "stash_scroll", "map_bulk", "theme", "marker", "league", "league_poe2", "default_min", "item_cards", "rate_in_chaos", "custom_theme", "font"];
+const OWN_KEYS: [&str; 15] = ["status", "currency", "listed", "stash_scroll", "map_bulk", "theme", "marker", "league", "league_poe2", "default_min", "item_cards", "rate_in_chaos", "price_each", "custom_theme", "font"];
 
 /// How "any" is written for a setting that is pinned to no value at all.
 const ANY: &str = "any";
@@ -92,6 +92,9 @@ pub struct Config {
     /// The divine rate of the header is counted in chaos in PoE 2, in place of exalted: a click on
     /// the rate swaps the two. Off when the file says nothing.
     pub rate_in_chaos: bool,
+    /// A stack is priced by the piece first, in place of the whole stack: the switch beside its
+    /// price. Off when the file says nothing.
+    pub price_each: bool,
 }
 
 impl Default for Config {
@@ -102,7 +105,7 @@ impl Default for Config {
 
 impl Config {
     /// Nothing pinned, and the stash scroll on: what no file gives.
-    pub const NONE: Self = Self { status: None, currency: None, listed: None, stash_scroll: true, map_bulk: false, theme: Theme::Forge, marker: Marker::Bar, custom: None, font: Font::Manrope, league: None, league_poe2: None, slack: Slack::Exact, item_cards: false, rate_in_chaos: false };
+    pub const NONE: Self = Self { status: None, currency: None, listed: None, stash_scroll: true, map_bulk: false, theme: Theme::Forge, marker: Marker::Bar, custom: None, font: Font::Manrope, league: None, league_poe2: None, slack: Slack::Exact, item_cards: false, rate_in_chaos: false, price_each: false };
 
     pub fn pinned(&self, setting: Setting) -> bool {
         match setting {
@@ -219,6 +222,9 @@ impl Config {
         if self.rate_in_chaos {
             pins.insert("rate_in_chaos".into(), Value::Bool(true));
         }
+        if self.price_each {
+            pins.insert("price_each".into(), Value::Bool(true));
+        }
         let mut text = serde_json::to_string_pretty(&Value::Object(pins)).unwrap_or_else(|_| "{}".into());
         text.push('\n');
         text
@@ -334,6 +340,10 @@ impl Config {
                 }
                 "rate_in_chaos" => {
                     config.rate_in_chaos = value.as_bool().unwrap_or(false);
+                    value.is_boolean()
+                }
+                "price_each" => {
+                    config.price_each = value.as_bool().unwrap_or(false);
                     value.is_boolean()
                 }
                 _ => true,

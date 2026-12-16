@@ -1104,7 +1104,7 @@ fn lay(
                 y = picker(&pen, &frame, y, check, &mut touch);
             } else if check.plan == Plan::Stack {
                 // Priced from the cached list alone: nothing is searched, nothing to edit.
-                y = stack_body(&pen, &frame, y, check, now, beat, &mut touch);
+                y = stack_body(&pen, &frame, y, check, face.pins.price_each, now, beat, &mut touch);
             } else if check.in_bulk() {
                 // A map on the bulk exchange: its chips (Bulk turns back to listings), then the
                 // offers, or why there are none.
@@ -3751,6 +3751,21 @@ fn items_switch(pen: &Pen<'_>, y: f32, right: f32, on: bool, touch: &mut Touch) 
 /// How much of its colour a cached price keeps: it is not the listings' estimate yet.
 const CACHED: f32 = 0.62;
 
+/// "Each  Stack" at the right of a stack's price: the one shown is bright with a gold line under
+/// it, and a click swaps them.
+fn piece_switch(pen: &Pen<'_>, base: f32, right: f32, by_piece: bool, touch: &mut Touch) {
+    let word = |text: &str, on: bool, over: bool| pen.t(text, F::T600, 13.0, if on || over { tone_star() } else { tone_mute() });
+    let (each_w, stack_w) = (word("Each", false, false).w, word("Stack", false, false).w);
+    let (stack_x, each_x) = (right - stack_w, right - stack_w - 14.0 - each_w);
+    let rect = pen.r(each_x - 6.0, base - 20.0, right - each_x + 6.0, 30.0);
+    let over = touch.over(rect);
+    pen.draw(&word("Each", by_piece, over), each_x, base);
+    pen.draw(&word("Stack", !by_piece, over), stack_x, base);
+    let (x, w) = if by_piece { (each_x, each_w) } else { (stack_x, stack_w) };
+    pen.fill(x, base + 5.0, w, 2.0, 1, tone_gold());
+    touch.zone(rect, Action::ToggleEach);
+}
+
 /// `.rate`: one line of the currency screen, its label at the left and its value at the right.
 fn rate_row(pen: &Pen<'_>, frame: &Frame, y: f32, label: &str, amount: &str, unit: &str) -> f32 {
     let base = y + pen.bl(14.0, 24.0);
@@ -3763,10 +3778,10 @@ fn rate_row(pen: &Pen<'_>, frame: &Frame, y: f32, label: &str, amount: &str, uni
 }
 
 /// A stackable, from the cached price list alone (the currency screen): the price
-/// of the stack, or of one when there is no stack, the source and its age, the price of one and
+/// of the stack, or of one when there is no stack or `by_piece` asks for it, the source and its age, the price of one and
 /// the other currency, the seven days, and what a divine buys when it buys more than one.
 /// Without a price, the reason in its place.
-fn stack_body(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, now: i64, beat: f32, touch: &mut Touch) -> f32 {
+fn stack_body(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, by_piece: bool, now: i64, beat: f32, touch: &mut Touch) -> f32 {
     let Outcome { quote, problem, .. } = &check.result;
     let (left, right) = (frame.left, frame.right);
     let Some((quote, each)) = quote.as_ref().and_then(|quote| Some((quote, quote.each?.0))) else {
@@ -3774,7 +3789,9 @@ fn stack_body(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, now: i64, bea
         return sentence(pen, frame, reason, y + 6.0) + 2.0;
     };
     let divine = quote.divine;
-    let total = quote::stack_total(each, check.item.stack);
+    let stack = quote::stack_total(each, check.item.stack);
+    // Every price below is the stack's, or that of one piece.
+    let total = stack.filter(|_| !by_piece);
 
     // `.figure` at 40px: the stack's price, in divine from one divine up.
     let (amount, unit) = quote::amount_text_in(quote.base, total.unwrap_or(each), divine);
@@ -3785,6 +3802,9 @@ fn stack_body(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, now: i64, bea
     let x = left + about.w + 8.0;
     pen.draw(&big, x, fig_base);
     pen.draw_rich(&pen.unit(unit, pen.t(unit, F::D700, 22.0, tone_gold()), 22.0, 22.0), x + big.w + 8.0, fig_base);
+    if stack.is_some() {
+        piece_switch(pen, fig_base, right, by_piece, touch);
+    }
     let (source, red) = quote::source_line(quote, now);
     let from_base = y + 2.0 + 44.0 + pen.bl(13.0, 20.0);
     pen.draw(&pen.t(&source, F::T400, 13.0, if red { tone_ember() } else { tone_mute() }), left, from_base);
@@ -3802,6 +3822,10 @@ fn stack_body(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, now: i64, bea
             };
         }
     } else if let Some(rate) = divine.filter(|rate| *rate > 0.0) {
+        if let Some(stack) = stack {
+            let (text, unit) = quote::amount_text_in(quote.base, stack, divine);
+            y = rate_row(pen, frame, y, "Stack", &text, unit);
+        }
         let (label, amount, unit) = if unit == "div" {
             (quote::each_in_label(quote.base), state::estimate_text(each), quote::base_unit(quote.base))
         } else {
