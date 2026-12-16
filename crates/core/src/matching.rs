@@ -24,6 +24,7 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 
 use crate::game::Game;
+use crate::item::Item;
 use crate::mods::{Mod, ModKind, ModLine};
 use crate::props::Properties;
 
@@ -469,6 +470,38 @@ pub fn unique_filters(mods: &[Mod], local: Local, stats: &Stats) -> Vec<Filter> 
         .map(unrevealed_filter)
         .chain(unique_mod_filters(mods, local, stats))
         .collect()
+}
+
+/// The level from which a skill an item grants is asked for: the last two an item can roll.
+const SKILL_LEVEL_ASKED: f64 = 19.0;
+
+/// Whether a filter id is the level of a skill the item grants.
+pub fn is_granted_skill(id: &str) -> bool {
+    id.starts_with("skill.")
+}
+
+/// The skills a PoE 2 item grants, as its lines `Grants Skill: Level 19 Unleash` say: each asked
+/// at its level or above, on from [`SKILL_LEVEL_ASKED`]. A skill without a level (the Parry of a
+/// shield) and one the site does not list are no filter.
+pub fn granted_skills(item: &Item, stats: &Stats) -> Vec<Filter> {
+    let Some(known) = stats.get("skill") else { return Vec::new() };
+    let mut filters: Vec<Filter> = Vec::new();
+    for line in item.sections.iter().skip(1).flatten() {
+        let Some((level, name)) = line.trim().strip_prefix("Grants Skill: Level ").and_then(|rest| rest.split_once(' ')) else { continue };
+        let Ok(value) = level.parse::<f64>() else { continue };
+        let Some(id) = known.get(&format!("Grants Skill: Level # {name}")).and_then(|ids| ids.first()) else { continue };
+        if filters.iter().all(|filter| filter.id != *id) {
+            filters.push(Filter {
+                id: id.clone(),
+                min: Some(value),
+                max: None,
+                on: value >= SKILL_LEVEL_ASKED,
+                label: format!("Level {level} {name}"),
+                tier: None,
+            });
+        }
+    }
+    filters
 }
 
 /// The filter of a count (unrevealed desecrated mods, uses of a tablet): at least that many.

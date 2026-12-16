@@ -273,6 +273,8 @@ pub struct GearSearch<'a> {
     pub base: Option<&'a str>,
     /// Magic items only; it wins over `rarity_nonunique`.
     pub rarity_magic: bool,
+    /// Normal items only; it wins over `rarity_nonunique`.
+    pub rarity_normal: bool,
     /// Leave unique items out.
     pub rarity_nonunique: bool,
     /// Unique items only: an unidentified unique is searched by its base.
@@ -355,6 +357,8 @@ pub fn gear_request(search: &GearSearch<'_>, opts: &SearchOptions) -> Value {
     }
     if search.rarity_magic {
         kind.insert("rarity".into(), json!({ "option": "magic" }));
+    } else if search.rarity_normal {
+        kind.insert("rarity".into(), json!({ "option": "normal" }));
     } else if search.rarity_nonunique {
         kind.insert("rarity".into(), json!({ "option": "nonunique" }));
     } else if search.rarity_unique {

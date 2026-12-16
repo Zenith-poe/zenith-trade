@@ -1,7 +1,7 @@
 //! What the panel shows, and the pure decisions around it: the first view of a copied text, the
 //! wording of each problem, the league to search in, and how prices and times are written.
 
-use zenith_core::matching::{BASE_PERCENTILE, at_trade_quality, base_percentile, imbued_filter};
+use zenith_core::matching::{BASE_PERCENTILE, at_trade_quality, base_percentile, granted_skills, imbued_filter, is_granted_skill};
 use zenith_core::{
     Estimate, Filter, Game, Item, Local, Mod, ModKind, Properties, Rarity, Stats, default_filters_for, estimate, is_pseudo, match_mod, parse_item_for,
     parse_mods, parse_properties, pseudo_totals, unique_filters, is_unrevealed, unrevealed,
@@ -292,6 +292,10 @@ fn read_with(text: &str, game: Game, pack: Option<&Pack>, pins: &Config, cover: 
         if let Some(own) = zenith_core::matching::for_class(&filter.id, &item.class) {
             filter.id = own;
         }
+    }
+    // The skills a weapon grants: their level is worth asking for, on a unique as on a rare.
+    if let Some(stats) = stats.filter(|_| !poe1 && (named_unique || gear)) {
+        filters.extend(granted_skills(&item, stats));
     }
     let mut rows = rows_of(&mods, local, stats, &filters, &props, &item.class);
     // The names that tell an influence, an essence or the Delve are the first game's: in the
@@ -1167,9 +1171,34 @@ fn rows_of(mods: &[Mod], local: Local, stats: Option<&Stats>, filters: &[Filter]
         });
     }
 
+    // The skills the item grants, with their level: the item's own, above its mods.
+    for (index, filter) in filters.iter().enumerate().filter(|(_, filter)| is_granted_skill(&filter.id)) {
+        rows.push(Row {
+            kind: Some("Skill".into()),
+            tier: None,
+            roll: None,
+            lines: vec![filter.label.clone()],
+            figure: None,
+            q20: false,
+            id: Some(filter.id.clone()),
+            filter: Some(index),
+            unmatched: false,
+            fractured: false,
+            crafted: false,
+            foulborn: false,
+            origin: None,
+            corruption: false,
+            hidden: false,
+            implicit: false,
+            variant: false,
+            value: filter.min,
+            range: None,
+        });
+    }
+
     // `default_filters` makes one filter per stat, in the order of the mods: a mod whose stat is
     // the one of the filter just given joins it. `unique_filters` makes one per matched mod.
-    let mut of_mods = filters.iter().enumerate().filter(|(_, filter)| !is_property(&filter.id) && !is_pseudo(&filter.id)).peekable();
+    let mut of_mods = filters.iter().enumerate().filter(|(_, filter)| !is_property(&filter.id) && !is_pseudo(&filter.id) && !is_granted_skill(&filter.id)).peekable();
     let mut given: Vec<(usize, &Filter)> = Vec::new();
     for m in mods {
         // An unrevealed desecrated slot is told by its pseudo row above. A tablet's implicit is

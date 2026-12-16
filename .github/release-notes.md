@@ -1,8 +1,7 @@
 ## What's new
 
-- **PoE 2 rune editor:** the item's rune sockets show under the chips, empty ones included. Click a socket to pick a rune, soul core or idol (tabs and tiers); the defences, physical and elemental damage and the search follow the runes you choose.
-- **PoE 2:** star a rune to have it offered first for that kind of item (Greater Iron Rune by default for weapons and armour); starred runes can be cleared in the settings.
-- **PoE 2:** a shield is searched with its block chance again.
+- **PoE 2:** the skills a weapon grants are in the search with their level ("Level 19 Unleash"), on from level 19 and one click away below it.
+- **PoE 2:** a normal item is searched among normal listings; turn the "Normal only" chip off to include magic and rare ones.
 
 ## Install
 

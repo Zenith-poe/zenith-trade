@@ -10,7 +10,7 @@
 //! `rolls` gives the values its minimum is set to in one gesture.
 
 use crate::quote::Quote;
-use zenith_core::matching::{MAP_MAGIC_MONSTERS, MAP_RARE_MONSTERS, MAP_REVIVES, MAP_BONUS, MAP_TIER, STORED_EXPERIENCE, MAP_MODIFIERS, MAP_PACK_SIZE, MAP_QUANTITY, MAP_RARITY, map_pseudo};
+use zenith_core::matching::{is_granted_skill, MAP_MAGIC_MONSTERS, MAP_RARE_MONSTERS, MAP_REVIVES, MAP_BONUS, MAP_TIER, STORED_EXPERIENCE, MAP_MODIFIERS, MAP_PACK_SIZE, MAP_QUANTITY, MAP_RARITY, map_pseudo};
 use zenith_core::matching::{ARMOUR, BASE_PERCENTILE, ATTACKS_PER_SECOND, BLOCK, CRITICAL_CHANCE, ELEMENTAL_DPS, ENERGY_SHIELD, EVASION, PHYSICAL_DPS, SPIRIT, TOTAL_DPS};
 use zenith_core::{Estimate, Filter, Game, Influence, Item, Rarity, gem_level, open_affixes, parse_mods, parse_properties};
 use zenith_trade::client::{BASE_URL, Budget};
@@ -104,6 +104,8 @@ pub struct Options {
     pub open_suffix: bool,
     /// Magic listings only (a magic item starts with it); off, any rarity but unique.
     pub magic: bool,
+    /// Normal listings only (a normal item of PoE 2 starts with it); off, any rarity but unique.
+    pub normal: bool,
     /// A map asks the bulk exchange for offers in place of searching listings.
     pub bulk: bool,
     pub status: Status,
@@ -138,6 +140,9 @@ impl Options {
             open_suffix: false,
             // An unidentified item shows no mods: it is worth its base, whatever its rarity.
             magic: item.rarity == Rarity::Magic && item.identified,
+            // PoE 2 has no way back to a normal item: a plain base is worth more than the same
+            // base with mods on it. In PoE 1 any of them can be scoured.
+            normal: item.rarity == Rarity::Normal && item.game == Game::Poe2,
             bulk: starts_in_bulk(item),
             status: Status::Securable,
             currency: Some(Currency::ChaosDivine),
@@ -419,7 +424,7 @@ impl Check {
         // A map shows its very boss on the item view, and any of its family on the base view.
         row.hidden
             || (self.way == Way::Item && is_any_boss(id))
-            || (self.way == Way::Base && !kept_on_base(id) && !(self.item.fractured && row.fractured) && !(is_cluster(&self.item) && row.kind.as_deref() == Some("Enchant")))
+            || (self.way == Way::Base && !kept_on_base(id) && !is_granted_skill(id) && !(self.item.fractured && row.fractured) && !(is_cluster(&self.item) && row.kind.as_deref() == Some("Enchant")))
     }
 
     /// How many rows the display rules hide.
@@ -681,6 +686,9 @@ impl Check {
         if self.item.rarity == Rarity::Magic && matches!(self.plan, Plan::Gear { .. }) {
             chips.push(OptionChip { option: ItemOption::Magic, label: "Magic only".into(), number: None, on: chosen.magic, click: Action::ToggleMagic });
         }
+        if self.item.rarity == Rarity::Normal && self.item.game == Game::Poe2 && matches!(self.plan, Plan::Gear { .. }) {
+            chips.push(OptionChip { option: ItemOption::Normal, label: "Normal only".into(), number: None, on: chosen.normal, click: Action::ToggleNormal });
+        }
         if self.is_map() && self.bulk_allowed {
             chips.push(OptionChip { option: ItemOption::Bulk, label: "Bulk".into(), number: None, on: chosen.bulk, click: Action::ToggleBulk });
         }
@@ -777,6 +785,10 @@ pub fn way_set(check: &Check, way: Way) -> (Vec<Filter>, Options) {
     for filter in filters.iter_mut().filter(|filter| kept_on_base(&filter.id)) {
         filter.on = true;
     }
+    // The skill a base grants is the base's: its level stays as asked.
+    for (filter, default) in filters.iter_mut().zip(&check.defaults).filter(|(filter, _)| is_granted_skill(&filter.id)) {
+        filter.on = default.on;
+    }
     // A cluster jewel's base is its enchants: its passives and what they grant stay as asked.
     if is_cluster(&check.item) {
         for (filter, default) in filters.iter_mut().zip(&check.defaults).filter(|(filter, _)| filter.id.starts_with("enchant.")) {
@@ -796,7 +808,7 @@ pub fn way_set(check: &Check, way: Way) -> (Vec<Filter>, Options) {
         // A cluster jewel at the step its notables change at.
         item_level: check.item.item_level.map(|level| if is_cluster(&check.item) { cluster_level(level) } else { level.min(BASE_LEVEL) }),
         fractured: check.item.fractured.then_some(true),
-        // A base is a base whatever its rarity.
+        // A base is a base whatever its rarity, but for a normal one of PoE 2 (see `Options::of`).
         magic: false,
         ..options
     };
@@ -824,6 +836,8 @@ pub enum ItemOption {
     Foulborn,
     /// A magic item asks for magic listings only.
     Magic,
+    /// A normal item of PoE 2 asks for normal listings only.
+    Normal,
     /// A map is priced on the bulk exchange.
     Bulk,
     /// A free prefix, a free suffix.
@@ -1080,6 +1094,7 @@ pub enum Action {
     PickUnique(Option<usize>),
     ToggleFoulborn,
     ToggleMagic,
+    ToggleNormal,
     ToggleBulk,
     ToggleOpenPrefix,
     ToggleOpenSuffix,
@@ -1227,6 +1242,7 @@ pub fn apply(check: &mut Check, action: &Action) -> Effect {
         Action::SetRuneSockets(sockets) => check.options.rune_sockets = sockets,
         Action::ToggleFoulborn => check.options.foulborn = if check.options.foulborn.is_some() { None } else { Some(true) },
         Action::ToggleMagic => check.options.magic = !check.options.magic,
+        Action::ToggleNormal => check.options.normal = !check.options.normal,
         Action::ToggleBulk => check.options.bulk = !check.options.bulk,
         Action::ToggleOpenPrefix => check.options.open_prefix = !check.options.open_prefix,
         Action::ToggleOpenSuffix => check.options.open_suffix = !check.options.open_suffix,
@@ -1485,6 +1501,7 @@ pub fn request(check: &Check) -> Option<serde_json::Value> {
                 category: Some(category.as_str()).filter(|category| !category.is_empty()),
                 base: base.as_deref().filter(|_| chosen.base),
                 rarity_magic: matches!(check.plan, Plan::Gear { .. }) && chosen.magic,
+                rarity_normal: matches!(check.plan, Plan::Gear { .. }) && chosen.normal,
                 rarity_nonunique: matches!(check.plan, Plan::Gear { .. }) && check.item.rarity != Rarity::Unique,
                 rarity_unique: matches!(check.plan, Plan::Gear { .. }) && check.item.rarity == Rarity::Unique,
                 item_level_min: chosen.item_level,

@@ -2200,12 +2200,13 @@ const HEAD_TEXT: f32 = 9.5;
 
 /// The word in the tier column of a line above the mods: `ITEM` for a number of the item (its
 /// defence, its damage), `TOTAL` for a total of several mods, `COUNT` for another pseudo stat (the
-/// uses of a tablet, its open slots). `None` for a mod.
+/// uses of a tablet, its open slots), `SKILL` for a skill it grants. `None` for a mod.
 fn head_word(row: &crate::check::Row) -> Option<&'static str> {
     match row.kind.as_deref() {
         None => Some("ITEM"),
         Some("Pseudo") if row.id.as_deref().is_some_and(|id| id.contains("total")) => Some("TOTAL"),
         Some("Pseudo") => Some("COUNT"),
+        Some("Skill") => Some("SKILL"),
         Some(_) => None,
     }
 }
