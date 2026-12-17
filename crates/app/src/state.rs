@@ -166,7 +166,23 @@ pub fn read_pinned_for(text: &str, game: Game, pack: Option<&Pack>, pins: &Confi
 
 /// `read_pinned`; `cover` is whether the local mods that a total row covers are hidden. The made-up
 /// views of the demo keep them in view, and have no base percentile row.
+///
+/// A fractured piece of gear is read twice: as a base, on its fractured mods as such, and as an
+/// item, where they are the plain stats they give.
 fn read_with(text: &str, game: Game, pack: Option<&Pack>, pins: &Config, cover: bool) -> View {
+    let as_item = match read_once(text, game, pack, pins, cover, false) {
+        View::Item(check) if check.has_ways() && check.item.fractured => check,
+        view => return view,
+    };
+    let mut view = read_once(text, game, pack, pins, cover, true);
+    if let View::Item(check) = &mut view {
+        check.read_as_item_too(as_item);
+    }
+    view
+}
+
+/// One reading of `read_with`; `as_fractured` is whether the fractured mods are looked up as such.
+fn read_once(text: &str, game: Game, pack: Option<&Pack>, pins: &Config, cover: bool, as_fractured: bool) -> View {
     let Ok(item) = parse_item_for(text, game) else {
         return View::Message(NOT_AN_ITEM.into());
     };
@@ -182,7 +198,10 @@ fn read_with(text: &str, game: Game, pack: Option<&Pack>, pins: &Config, cover: 
     // A magic or rare map is searched on the site, by its properties or on the bulk exchange.
     let map = (item.class == "Maps" && matches!(item.rarity, Rarity::Magic | Rarity::Rare))
         || (!poe1 && item.class == "Waystones" && matches!(item.rarity, Rarity::Normal | Rarity::Magic | Rarity::Rare));
-    let mods = if unique || gear || map { parse_mods(&item) } else { Vec::new() };
+    let mut mods = if unique || gear || map { parse_mods(&item) } else { Vec::new() };
+    for m in mods.iter_mut().filter(|m| m.fractured) {
+        m.own_group = as_fractured;
+    }
     // The implicits of a map share one header, each line its own stat: one filter per line.
     let mods = if map { one_line_implicits(mods) } else { mods };
     let local = local_of_for(game, &item.class);
@@ -436,8 +455,10 @@ pub fn with_sockets(check: &Check, chosen: Vec<Slot>, pack: Option<&Pack>, pins:
             return same;
         }
     };
+    if next.way != check.way {
+        next.set_way(check.way);
+    }
     next.options = check.options;
-    next.way = check.way;
     next.reveal = check.reveal;
     for (filter, default) in check.filters.iter().zip(check.defaults()) {
         if let Some(target) = next.filters.iter_mut().find(|other| other.id == filter.id) {

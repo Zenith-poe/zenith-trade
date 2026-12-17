@@ -229,6 +229,13 @@ pub struct Outcome {
     pub bulk: Vec<zenith_trade::Bulk>,
 }
 
+/// What an item was read as: see `Check::unshown`.
+#[derive(Debug, Clone, PartialEq)]
+struct Reading {
+    rows: Vec<Row>,
+    defaults: Vec<Filter>,
+}
+
 /// One item being priced.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Check {
@@ -242,6 +249,9 @@ pub struct Check {
     pub options: Options,
     /// What the item is priced as. It is `Way::Item` for anything that has no way to choose.
     pub way: Way,
+    /// The rows and the filters of the way the item is not priced as now, when the two ways read
+    /// it differently: a fractured item.
+    unshown: Option<Reading>,
     /// The filters or the options changed since the search the outcome comes from.
     pub stale: bool,
     /// The filters, by index, whose mod the listings must not have: the request's `not` group.
@@ -355,6 +365,7 @@ impl Check {
             bulk_allowed: false,
             runes: None,
             copied: None,
+            unshown: None,
             item,
             rows,
             filters,
@@ -462,7 +473,35 @@ impl Check {
 
     /// The same item read with the same data: the same rows, and the same filters to start from.
     pub fn same_reading(&self, other: &Check) -> bool {
-        self.item == other.item && self.rows == other.rows && self.plan == other.plan && self.defaults == other.defaults
+        let same = |way: Way| self.reading(way) == other.reading(way);
+        self.item == other.item && self.plan == other.plan && WAYS.into_iter().all(same)
+    }
+
+    /// The rows and the filters as read for a way of pricing the item.
+    fn reading(&self, way: Way) -> (&[Row], &[Filter]) {
+        match &self.unshown {
+            Some(unshown) if way != self.way => (&unshown.rows, &unshown.defaults),
+            _ => (&self.rows, &self.defaults),
+        }
+    }
+
+    /// Gives a fractured item, read and open as a base, what it was read as for `Way::Item`: there
+    /// its fractured mods are the plain stats they give.
+    pub fn read_as_item_too(&mut self, as_item: Check) {
+        debug_assert!(self.way == Way::Base);
+        self.unshown = Some(Reading { rows: as_item.rows, defaults: as_item.defaults });
+    }
+
+    /// Prices the item this way: the rows, the filters and the options the way starts from.
+    pub fn set_way(&mut self, way: Way) {
+        if self.way != way
+            && let Some(unshown) = &mut self.unshown
+        {
+            std::mem::swap(&mut self.rows, &mut unshown.rows);
+            std::mem::swap(&mut self.defaults, &mut unshown.defaults);
+        }
+        self.way = way;
+        (self.filters, self.options) = way_set(self, way);
     }
 
     /// There are two ways of pricing it: a piece of gear searched on its filters. A unique is
@@ -475,7 +514,7 @@ impl Check {
     pub fn way_label(&self, way: Way) -> &'static str {
         match way {
             Way::Item => "Item",
-            Way::Base if self.item.fractured => "Fractured base",
+            Way::Base if self.item.fractured => "Fractured",
             Way::Base => "Base",
         }
     }
@@ -1277,8 +1316,7 @@ pub fn apply(check: &mut Check, action: &Action) -> Effect {
         Action::SetListed(listed) => check.options.listed = listed,
         Action::SetWay(way) => {
             if check.has_ways() && check.way != way {
-                (check.filters, check.options) = way_set(check, way);
-                check.way = way;
+                check.set_way(way);
                 check.not.clear();
                 check.pure.clear();
                 check.any = None;

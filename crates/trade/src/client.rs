@@ -234,9 +234,15 @@ pub struct ListedRune {
 
 impl Listing {
     /// The best (lowest) tier among the mods that give `stat`; `None` when the listing says
-    /// nothing of that stat.
+    /// nothing of that stat. An explicit stat is also given by the fractured, crafted and
+    /// desecrated mods, which the listing names after their own group.
     pub fn best_tier(&self, stat: &str) -> Option<u32> {
-        self.tiers.iter().find(|(id, _)| id == stat).and_then(|(_, tiers)| tiers.iter().copied().min())
+        let gives = |id: &str| {
+            id == stat
+                || matches!((stat.split_once('.'), id.split_once('.')),
+                    (Some(("explicit", asked)), Some(("fractured" | "crafted" | "desecrated", given))) if asked == given)
+        };
+        self.tiers.iter().filter(|(id, _)| gives(id)).flat_map(|(_, tiers)| tiers.iter().copied()).min()
     }
 
     /// Whether the listing has the mod detail at all.

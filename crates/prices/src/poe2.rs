@@ -19,7 +19,7 @@ const STASH_PATH: &str = "/poe2/api/economy/stash/current/item/overview";
 const PAUSE: Duration = Duration::from_secs(1);
 
 /// The types of stackable items, one request each.
-pub const EXCHANGE_TYPES: [&str; 14] = [
+pub const EXCHANGE_TYPES: [&str; 15] = [
     "Currency",
     "Fragments",
     "Runes",
@@ -34,6 +34,7 @@ pub const EXCHANGE_TYPES: [&str; 14] = [
     "Delirium",
     "Breach",
     "Verisium",
+    "Forgemarks",
 ];
 
 /// The types of unique items, one request each.

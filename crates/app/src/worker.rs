@@ -269,7 +269,7 @@ struct Prices {
     /// When the last fetch failed: no other before `quote::BACKOFF_S` has passed.
     failed: Option<Instant>,
     /// A fetch going on in the background, so that no search waits for it: the second game's
-    /// list is 22 requests a second apart.
+    /// list is 23 requests a second apart.
     pending: Option<std::thread::JoinHandle<Result<PriceList, String>>>,
 }
 
@@ -634,7 +634,7 @@ impl Checker {
         }
         self.load_league();
         self.load_prices();
-        // PoE 2's list is 22 requests a second apart: `run` asks for it at its own two points
+        // PoE 2's list is 23 requests a second apart: `run` asks for it at its own two points
         // (stackables before the search, gear after it), never before the first search.
         if warm_refreshes_prices(self.game) {
             self.refresh_prices(false);

@@ -52,7 +52,7 @@
 //! request (the pips beside it), and "Open trade site" opens the last search in the browser.
 //!
 //! Under the estimate of a piece of gear, the two ways of pricing it: "Item", on its defences
-//! and its best mods, and "Base" ("Fractured base" for a fractured item, which opens on it), on
+//! and its best mods, and "Base" ("Fractured" for a fractured item, which opens on it), on
 //! its base, its item level and its fractured mods alone. A click on the other one replaces the
 //! filters and the options with its own and searches at once, when a request is left.
 //!

@@ -178,7 +178,7 @@ pub fn match_mod(m: &Mod, local: Local, stats: &Stats) -> Matched {
         .and_then(|texts| find_mod(m, local, texts));
     match found {
         Some(found) => Matched {
-            id: Some(found.id),
+            id: Some(if m.own_group { found.id } else { plain_id(found.id) }),
             value: found.value,
             range: found.range,
             label,
@@ -606,6 +606,16 @@ impl Slack {
         let bound = if value < 0.0 { (value * (100.0 + percent) / 100.0).trunc() } else { (value * (100.0 - percent) / 100.0).floor() };
         // Not "-0".
         bound + 0.0
+    }
+}
+
+/// The stat a fractured, crafted or desecrated mod is asked for with. The explicit stats of the site
+/// count these mods too, under the same number, while the group of such a mod leaves out every item
+/// that has it as a plain one: the same stat for the buyer. `Mod::own_group` keeps the group.
+fn plain_id(id: String) -> String {
+    match id.split_once('.') {
+        Some(("fractured" | "crafted" | "desecrated", stat)) => format!("explicit.{stat}"),
+        _ => id,
     }
 }
 

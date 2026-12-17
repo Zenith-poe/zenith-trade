@@ -64,6 +64,9 @@ pub struct Mod {
     /// An implicit that corrupting the item gave it: it decides the price, so it is never a
     /// fixed line of a unique.
     pub corruption: bool,
+    /// The mod is looked up as what it is (a fractured mod that a crafter buys the item for), not
+    /// as the plain stat it gives.
+    pub own_group: bool,
     pub lines: Vec<ModLine>,
 }
 
@@ -246,6 +249,7 @@ fn parse_brace_line(line: &str) -> Option<Mod> {
         fractured,
         desecrated,
         corruption: matches!(known, "Corruption Implicit" | "Corruption Enhancement"),
+        own_group: false,
         lines: Vec::new(),
     })
 }
@@ -321,6 +325,7 @@ fn marked_mods(section: &[String], marked_only: bool, mods: &mut Vec<Mod>) {
             fractured: mark == Some("fractured"),
             desecrated: false,
             corruption: false,
+            own_group: false,
             lines: vec![line],
         });
     }

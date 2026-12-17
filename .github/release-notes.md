@@ -1,8 +1,8 @@
 ## What's new
 
-- **PoE 2:** corrupted items are searched correctly. What the corruption gave is now recognised, marked in red and ticked from the start.
-- **Keyboard movement (WASD):** `Ctrl + D` no longer walks your character away from the item.
-- **Stacks:** a switch beside the price shows the price of one or of the whole stack, and remembers your choice.
+- **More listings found:** fractured, crafted and desecrated mods are now searched as normal mods, so items that have the same mod another way are no longer left out.
+- **Fractured items:** they still open on the base view, now called Fractured, which keeps the search on the fractured mod. The Item view treats it as a normal mod.
+- **PoE 2 prices:** Forgemarks and Bloodmarks, the new league currencies, now have their price.
 
 ## Install
 
