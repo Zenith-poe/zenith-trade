@@ -1,4 +1,4 @@
-//! The price check itself: the league, one search, then the listings in two fetches. It runs on
+//! The price check itself: the league, one search, then the listings in one or two fetches. It runs on
 //! a thread of its own, since every request blocks, and reports each step: the item as it is
 //! read, then where the search stands.
 //!
@@ -23,14 +23,21 @@ use zenith_prices::{FileError, PriceList};
 use zenith_trade::client::{BASE_URL, Budget, CONTACT, FETCH_MAX_IDS};
 use zenith_trade::{Bulk, Client, Listing, TradeError};
 
-use crate::check::{self, Outcome, Way};
+use crate::check::{self, Check, Outcome, Way};
 use crate::config::Config;
 use crate::panel::icons;
 use crate::quote::{self, Quote};
 use crate::state::{self, Plan, Step, View};
 
-/// Listings are fetched in this many requests of `FETCH_MAX_IDS` ids: 20 listings at most.
-const FETCHES: usize = 2;
+/// Listings are fetched in this many requests of `FETCH_MAX_IDS` ids. PoE 1 counts fetches apart
+/// from searches: 20 listings cost nothing more. PoE 2 counts every request together, some thirty
+/// in ten minutes: 10 listings there, so that a check is two requests.
+const fn fetches(game: Game) -> usize {
+    match game {
+        Game::Poe1 => 2,
+        Game::Poe2 => 1,
+    }
+}
 
 /// Upper bound on the whole exchange for the league list.
 const LEAGUES_TIMEOUT: Duration = Duration::from_secs(15);
@@ -867,6 +874,7 @@ impl Checker {
                 let mut waiting = view.clone();
                 if let View::Item(check) = &mut waiting {
                     check.result.note = Some(state::LOADING_DATA.into());
+                    check.result.loading = true;
                 }
                 emit(Step::Read(waiting));
                 if self.update_pack() {
@@ -894,6 +902,13 @@ impl Checker {
             }
             view = self.read_view(text, pins, way);
             emit(Step::Read(view.clone()));
+        }
+        if view.check().is_some_and(Check::waits_for_player) {
+            // The player picks the mods first, then sends the search from the panel.
+            if alive() {
+                self.refresh_prices_later();
+            }
+            return;
         }
         let Some(request) = view.check().and_then(check::request) else {
             return;
@@ -964,12 +979,14 @@ impl Checker {
         }
         emit(draft.outcome(true));
 
-        let pages: Vec<&[String]> = found.ids.chunks(FETCH_MAX_IDS).take(FETCHES).collect();
+        let pages: Vec<&[String]> = found.ids.chunks(FETCH_MAX_IDS).take(fetches(self.game)).collect();
         for (index, page) in pages.iter().enumerate() {
             if !alive() {
                 return;
             }
             let fetched = self.client.fetch(&found.query_id, page);
+            // A fetch counts too where the endpoints share a limit.
+            self.forecast();
             match fetched {
                 Ok(listings) => draft.listings.extend(listings),
                 Err(error) => {
@@ -1230,6 +1247,12 @@ fn report_of(view: &View, now: i64, way: Option<Way>) -> String {
 fn price_text(checker: &mut Checker, text: &str, now: i64, way: Option<Way>) -> (String, i32) {
     let mut last = None;
     checker.check(text, way, &|| true, &mut |view| last = Some(view));
+    // Nobody is there to press the button: what waits for the player is searched as it stands.
+    if let Some(view) = &mut last
+        && let Some(request) = view.check().filter(|check| check.unsearched()).and_then(check::request)
+    {
+        checker.search(&request, &|| true, &mut |outcome| view.take(Step::Found(outcome)));
+    }
     match last {
         Some(view) => (report_of(&view, now, way), if view.problem().is_some() { 1 } else { 0 }),
         None => ("problem: nothing was checked\n".to_owned(), 1),

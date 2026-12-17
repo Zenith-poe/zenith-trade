@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
 use zenith_core::Game;
@@ -349,6 +349,9 @@ fn fetch(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> {
     response.body_mut().read_to_vec().map_err(|error| error.to_string())
 }
 
+/// The site's static data is not asked for again this soon after a failure.
+const STATIC_RETRY: Duration = Duration::from_secs(10 * 60);
+
 /// Downloads the icon of `key` (unless the cache has it), writes it to the cache and decodes it.
 fn download_from(key: &str, url: Option<&str>) -> Result<ColorImage, String> {
     let dir = cache_dir().ok_or("no cache folder")?;
@@ -380,6 +383,15 @@ fn download_from(key: &str, url: Option<&str>) -> Result<ColorImage, String> {
     let (id, image) = {
         let mut index = index.lock().map_err(|_| "poisoned")?;
         if index.is_none() {
+            // Asked again a while after a failure, not at every icon: the site may be refusing
+            // all requests, and each one more would count.
+            static FAILED: Mutex<[Option<Instant>; 2]> = Mutex::new([None; 2]);
+            let mut failed = FAILED.lock().map_err(|_| "poisoned")?;
+            let failed = &mut failed[game.index()];
+            if failed.is_some_and(|at| at.elapsed() < STATIC_RETRY) {
+                return Err("the static data failed a moment ago".into());
+            }
+            *failed = Some(Instant::now());
             let url = format!("{}{}", zenith_trade::client::BASE_URL, static_path(game));
             let text = String::from_utf8(fetch(&agent, &url)?).map_err(|_| "static data is not text")?;
             let json = serde_json::from_str(&text).map_err(|_| "static data is not JSON")?;

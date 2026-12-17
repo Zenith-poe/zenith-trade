@@ -1,5 +1,6 @@
 //! Blocking client for the trade site's search and fetch endpoints.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,14 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Wait reported for a 429 that says nothing about how long to wait.
 const REFUSAL_WAIT: Duration = Duration::from_secs(60);
+
+/// What PoE 2's API takes from one address in [`SHARED_WINDOW`], searches, fetches and exchange
+/// requests together. One more than thirty and it refuses them all for ten minutes; no header
+/// tells that limit, so it is counted here, with a margin for the player's own browser.
+const SHARED_MAX: usize = 28;
+
+/// See [`SHARED_MAX`].
+const SHARED_WINDOW: Duration = Duration::from_secs(600);
 
 /// One priced listing of a fetch result.
 #[derive(Debug, Clone, PartialEq)]
@@ -310,6 +319,53 @@ struct Gate {
     refused_until: Option<Instant>,
 }
 
+/// The limit that PoE 2's endpoints share (see [`SHARED_MAX`]). PoE 1 has none: never a wait.
+#[derive(Debug, Default)]
+struct Shared {
+    on: bool,
+    /// Send times of the requests of every endpoint, oldest first.
+    sent: VecDeque<Instant>,
+    /// End of the wait asked for by a 429 that names no rule: it holds for every endpoint.
+    refused_until: Option<Instant>,
+}
+
+impl Shared {
+    /// How long until `needed` requests may go, one right after the other.
+    fn wait(&self, needed: usize, now: Instant) -> Duration {
+        if !self.on {
+            return Duration::ZERO;
+        }
+        let refusal = self.refused_until.map_or(Duration::ZERO, |until| until.saturating_duration_since(now));
+        // The requests that must leave the window first; the last of them says when.
+        let live: Vec<Instant> = self.sent.iter().copied().filter(|at| *at + SHARED_WINDOW > now).collect();
+        let excess = (live.len() + needed).saturating_sub(SHARED_MAX);
+        let room = excess.checked_sub(1).and_then(|last| live.get(last)).map_or(Duration::ZERO, |at| (*at + SHARED_WINDOW).saturating_duration_since(now));
+        refusal.max(room)
+    }
+
+    /// How many times `needed` requests may go from `now` on.
+    fn left(&self, needed: usize, now: Instant) -> u32 {
+        if !self.on {
+            return u32::MAX;
+        }
+        if !self.wait(needed, now).is_zero() {
+            return 0;
+        }
+        let live = self.sent.iter().filter(|at| **at + SHARED_WINDOW > now).count();
+        (SHARED_MAX.saturating_sub(live) / needed) as u32
+    }
+
+    fn note(&mut self, now: Instant) {
+        if self.on {
+            self.sent.retain(|at| *at + SHARED_WINDOW > now);
+            self.sent.push_back(now);
+        }
+    }
+}
+
+/// What a search needs of the shared limit: itself, and the fetch without which it shows nothing.
+const SEARCH_NEEDS: usize = 2;
+
 impl Gate {
     fn wait(&self, now: Instant) -> Duration {
         let refusal = self
@@ -318,23 +374,29 @@ impl Gate {
         self.limiter.wait(now).max(refusal)
     }
 
-    /// Sends one request if the limits allow it and returns the JSON answer.
+    /// Sends one request if the limits allow it and returns the JSON answer. `needed` is how many
+    /// requests the shared limit must have room for.
     fn run(
         &mut self,
+        shared: &mut Shared,
+        needed: usize,
         send: impl FnOnce() -> Result<Response<Body>, ureq::Error>,
     ) -> Result<Value, TradeError> {
         let now = Instant::now();
-        let wait = self.wait(now);
+        let wait = self.wait(now).max(shared.wait(needed, now));
         if !wait.is_zero() {
             return Err(TradeError::RateLimited {
                 wait_s: whole_seconds(wait),
             });
         }
         self.limiter.note_request(now);
+        shared.note(now);
         let mut response = send().map_err(|error| TradeError::Network(error.to_string()))?;
 
         let now = Instant::now();
-        self.limiter.update(rules_from(response.headers()), now);
+        let rules = rules_from(response.headers());
+        let unnamed = rules.is_empty();
+        self.limiter.update(rules, now);
 
         let status = response.status().as_u16();
         if status == 429 {
@@ -344,6 +406,9 @@ impl Gate {
                 .or_else(|| Some(self.limiter.wait(now)).filter(|wait| !wait.is_zero()))
                 .unwrap_or(REFUSAL_WAIT);
             self.refused_until = Some(now + wait);
+            if unnamed {
+                shared.refused_until = Some(now + wait);
+            }
             return Err(TradeError::RateLimited {
                 wait_s: whole_seconds(wait),
             });
@@ -386,6 +451,7 @@ pub struct Client {
     search: Gate,
     fetch: Gate,
     exchange: Gate,
+    shared: Shared,
     /// The exchange ids of the site's static data, asked for once.
     ids: Option<std::collections::HashMap<String, String>>,
 }
@@ -414,6 +480,7 @@ impl Client {
             search: Gate::default(),
             fetch: Gate::default(),
             exchange: Gate::default(),
+            shared: Shared { on: game == Game::Poe2, ..Shared::default() },
             ids: None,
         }
     }
@@ -436,16 +503,16 @@ impl Client {
     /// reported leaves, with the margin of one request the client keeps on every rule, and
     /// the wait until one more is allowed when none is left. Nothing is sent.
     pub fn search_budget(&self, now: Instant) -> Budget {
-        Self::budget_of(&self.search, now)
+        self.budget_of(&self.search, SEARCH_NEEDS, now)
     }
 
     /// The same for the bulk exchange, which the site limits on its own.
     pub fn exchange_budget(&self, now: Instant) -> Budget {
-        Self::budget_of(&self.exchange, now)
+        self.budget_of(&self.exchange, 1, now)
     }
 
-    fn budget_of(gate: &Gate, now: Instant) -> Budget {
-        let wait = gate.wait(now);
+    fn budget_of(&self, gate: &Gate, needed: usize, now: Instant) -> Budget {
+        let wait = gate.wait(now).max(self.shared.wait(needed, now));
         if !wait.is_zero() {
             return Budget {
                 left: 0,
@@ -454,7 +521,7 @@ impl Client {
         }
         Budget {
             // No wait: one request at least may go.
-            left: gate.limiter.left(now).max(1),
+            left: gate.limiter.left(now).min(self.shared.left(needed, now)).max(1),
             wait_s: 0,
         }
     }
@@ -464,6 +531,7 @@ impl Client {
     pub fn exchange_id(&mut self, name: &str) -> Result<Option<String>, TradeError> {
         if self.ids.is_none() {
             let url = format!("{}/api/{}/data/static", self.base_url, self.api());
+            self.shared.note(Instant::now());
             let mut response = self.agent.get(&url).call().map_err(|error| TradeError::Network(error.to_string()))?;
             let status = response.status().as_u16();
             if !(200..300).contains(&status) {
@@ -482,7 +550,7 @@ impl Client {
         let url = format!("{}/api/{}/exchange/{}", self.base_url, self.api(), encode(league));
         let payload = crate::exchange::request(have, want).to_string();
         let agent = &self.agent;
-        let json = self.exchange.run(|| agent.post(&url).content_type("application/json").send(payload.as_str()))?;
+        let json = self.exchange.run(&mut self.shared, 1, || agent.post(&url).content_type("application/json").send(payload.as_str()))?;
         Ok(crate::exchange::parse(&json, have, want))
     }
 
@@ -491,7 +559,7 @@ impl Client {
         let url = format!("{}/api/{}/search/{}", self.base_url, self.api(), encode(league));
         let payload = body.to_string();
         let agent = &self.agent;
-        let json = self.search.run(|| {
+        let json = self.search.run(&mut self.shared, SEARCH_NEEDS, || {
             agent
                 .post(&url)
                 .content_type("application/json")
@@ -538,7 +606,7 @@ impl Client {
             encode(query_id)
         );
         let agent = &self.agent;
-        let json = self.fetch.run(|| agent.get(&url).call())?;
+        let json = self.fetch.run(&mut self.shared, 1, || agent.get(&url).call())?;
 
         let entries = json
             .get("result")

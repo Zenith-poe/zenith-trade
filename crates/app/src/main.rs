@@ -47,7 +47,8 @@
 //!
 //! In the panel, a click on a property or a mod switches it on or off in the search. A row that
 //! is searched has two number fields, its minimum and its maximum: the wheel over one steps it,
-//! and a click in one lets it be typed in. Nothing is searched again by itself: "Search again"
+//! and a click in one lets it be typed in. A magic or rare item is searched when the player
+//! presses "Search", anything else at once. Nothing is searched again by itself: "Search again"
 //! (or Enter in a field) sends the search as it stands, as long as the site's limits leave a
 //! request (the pips beside it), and "Open trade site" opens the last search in the browser.
 //!
@@ -1527,7 +1528,8 @@ fn check(t0: Instant) {
     // A currency, a card or a map of its own kind goes to the thread too: it holds the price list.
     let view = state::awaiting_quote(state::read_pinned_for(&text, game, pack.as_deref(), &pins));
     // A unique to pick from searches nothing yet, but the thread gets its candidates' pictures.
-    let search = view.loading() || view.check().is_some_and(check::Check::picking);
+    // Nor does an item that waits for the player, but the thread has its prices and its mods to renew.
+    let search = view.loading() || view.check().is_some_and(|check| check.picking() || check.waits_for_player());
     log!("copied {} characters in {:.0} ms", text.chars().count(), t0.elapsed().as_secs_f64() * 1000.0);
     // Not an item, or an item that is not priced: no panel at all.
     if state::is_useless(&view) {
@@ -2330,12 +2332,12 @@ impl eframe::App for App {
         }
         let menu = *MENU.lock().unwrap();
         let held = *SLIDER.lock().unwrap();
-        let (shown, loading, searchable) = {
+        let (shown, pulsing, searchable) = {
             let view = VIEW.lock().unwrap();
             let fields = FIELDS.lock().unwrap();
             let face = panel::Face { fields: &fields, pins: *CONFIG.lock().unwrap(), menu, drag: held };
             let searchable = view.check().is_some_and(|check| check.searchable());
-            (panel::show(ui, &view, &face, view_clock(), beat, budget, card_room()), view.loading(), searchable)
+            (panel::show(ui, &view, &face, view_clock(), beat, budget, card_room()), view.loading() || view.check().is_some_and(|check| panel::breathing(check, beat)), searchable)
         };
         if up || dev::cards_while_hidden() {
             card_room_wanted(shown.card_room);
@@ -2439,10 +2441,10 @@ impl eframe::App for App {
             }
         }
         // The only frames asked for ahead of time: the next one of the pulse, while the panel is
-        // up and its view is loading, and the one where the request budget next changes, while
+        // up and its view is loading or "Search" glows, and the one where the request budget next changes, while
         // the panel shows it. Once the view has finished, the budget is whole or the panel is
         // hidden nothing asks any more, and the passes stop as before.
-        if loading && up {
+        if pulsing && up {
             ui.ctx().request_repaint_after(PULSE_FRAME);
         }
         if searchable

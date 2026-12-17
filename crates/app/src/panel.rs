@@ -1208,7 +1208,7 @@ fn lay(
         None => y += 8.0,
     }
     // While a unique is to be picked, only "Close".
-    actions(&pen, &frame, y, view.check().filter(|_| !picking), budget, &mut touch);
+    actions(&pen, &frame, y, view.check().filter(|_| !picking), budget, beat, &mut touch);
     y += 30.0 + 14.0;
     }
     touch.zones.append(&mut touch.late);
@@ -2103,7 +2103,7 @@ const ACTIONS_GAP: f32 = 6.0;
 
 /// `.actions`: "Search again" with the request budget beside it and "Open trade site" for an item
 /// that is searched, and "Close" at the right for every view. The buttons start at `y`.
-fn actions(pen: &Pen<'_>, frame: &Frame, y: f32, check: Option<&Check>, budget: Budget, touch: &mut Touch) {
+fn actions(pen: &Pen<'_>, frame: &Frame, y: f32, check: Option<&Check>, budget: Budget, beat: f32, touch: &mut Touch) {
     let hair = pen.hair;
     let pad = hair + 12.0; // `.btn`: border, then padding 0 12px
     // `.btn:hover`
@@ -2117,11 +2117,17 @@ fn actions(pen: &Pen<'_>, frame: &Frame, y: f32, check: Option<&Check>, budget: 
         let width = 2.0 * pad + pen.t("Search again", F::T600, 13.0, tone_star()).w;
         let over = state == Again::Ready && touch.over(pen.r(x, y, width, 30.0));
         let (label, text, fill, border) = match state {
+            Again::Ready if check.unsearched() => ("Search".to_owned(), tone_night(), tone_gold(), tone_gold()),
             Again::Ready if check.stale || over => ("Search again".to_owned(), tone_night(), tone_gold(), tone_gold()),
             Again::Ready => ("Search again".to_owned(), tone_gold_hi(), Color32::TRANSPARENT, tone_gold()),
             Again::Wait(seconds) => (format!("Wait {seconds} s"), tone_mute(), Color32::TRANSPARENT, tone_hair()),
             Again::Off => ("Search again".to_owned(), tone_mute(), Color32::TRANSPARENT, tone_hair()),
         };
+        // Nothing was searched yet: a faint glow says that this one is the player's to press.
+        if state == Again::Ready && check.unsearched() {
+            let halo = egui::epaint::Shadow { offset: [0, 0], blur: 20, spread: 3, color: tone_gold().gamma_multiply(glow(beat)) };
+            pen.add(halo.as_shape(pen.r(x, y, width, 30.0), 8));
+        }
         let rect = button(pen, x, y, width, &pen.t(&label, F::T600, 13.0, text), fill, border);
         if state == Again::Ready {
             touch.zone(rect, Action::SearchAgain);
@@ -3539,6 +3545,22 @@ const PULSE_LAG: f32 = 0.18;
 fn pulse(beat: f32, row: usize) -> f32 {
     let turn = (beat / PULSE - PULSE_LAG * row as f32) * std::f32::consts::TAU;
     PULSE_LOW + (1.0 - PULSE_LOW) * (0.5 + 0.5 * turn.cos())
+}
+
+/// One breath of the glow around "Search", in seconds, and how many it takes before it rests.
+const BREATH: f32 = 2.0;
+const BREATHS: f32 = 10.0;
+
+/// The glow around "Search" is still moving, `beat` seconds after the panel was shown: it needs
+/// frames. Afterwards it stays at its faintest, and the panel is as idle as any other.
+pub fn breathing(check: &Check, beat: f32) -> bool {
+    check.unsearched() && beat < BREATH * BREATHS
+}
+
+/// How much of the gold the glow has: from faint to nearly all of it and back.
+fn glow(beat: f32) -> f32 {
+    let turn = beat.clamp(0.0, BREATH * BREATHS) / BREATH * std::f32::consts::TAU;
+    0.35 + 0.6 * (0.5 - 0.5 * turn.cos())
 }
 
 /// A quiet bar where something is still to come (`.arriving .bar`), showing `shown` of its

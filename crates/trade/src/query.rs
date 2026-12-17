@@ -223,6 +223,14 @@ pub fn add_quality(request: &mut Value, quality_min: Option<u32>) {
     }
 }
 
+/// Asks a PoE 2 gem search for at least this many support sockets.
+pub fn add_gem_sockets(request: &mut Value, sockets_min: Option<u32>) {
+    let Some(filters) = request.pointer_mut("/query/filters").and_then(Value::as_object_mut) else { return };
+    let Some(sockets) = sockets_min else { return };
+    let group = filters.entry("misc_filters").or_insert_with(|| json!({ "filters": {} }));
+    group["filters"]["gem_sockets"] = json!({ "min": sockets });
+}
+
 /// A search for a skill or support gem by its name: `base` is the gem as the site lists it, and
 /// `disc` tells a transfigured gem from it. The least level and quality are asked as the item has
 /// them; no mod is asked of a gem.

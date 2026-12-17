@@ -128,7 +128,7 @@ impl Options {
             // A gem and a unique ask for the quality they have, and so does an exceptional base.
             quality: if matches!(item.rarity, Rarity::Gem | Rarity::Unique) { item.quality.filter(|quality| *quality > 0) } else { exceptional_quality(item) },
             links: None,
-            rune_sockets: parse_properties(item).rune_sockets.filter(|sockets| *sockets > normal_rune_sockets(&item.class)),
+            rune_sockets: sockets_of(item).filter(|sockets| *sockets > if item.rarity == Rarity::Gem { GEM_SOCKETS } else { normal_rune_sockets(&item.class) }),
             corrupted: Some(item.corrupted),
             fractured: None,
             influences: item.influences.iter().fold(0, |bits, influence| bits | influence.bit()),
@@ -156,6 +156,20 @@ impl Options {
 fn exceptional_quality(item: &Item) -> Option<u32> {
     let gear = item.game == Game::Poe2 && zenith_data::category_for(item.game, &item.class).is_some_and(|category| category.starts_with("weapon.") || category.starts_with("armour."));
     item.quality.filter(|quality| gear && *quality > zenith_core::props::TRADE_QUALITY)
+}
+
+/// The support sockets a PoE 2 skill gem drops with.
+const GEM_SOCKETS: u32 = 2;
+
+/// The sockets the trade site can ask a least number of: the rune sockets of a piece of gear, the
+/// support sockets of a PoE 2 skill gem (`Sockets: G G`).
+fn sockets_of(item: &Item) -> Option<u32> {
+    if item.rarity != Rarity::Gem {
+        return parse_properties(item).rune_sockets;
+    }
+    let line = item.sections.iter().flatten().find_map(|line| line.strip_prefix("Sockets: "))?;
+    let count = line.split_whitespace().filter(|socket| *socket == "G").count();
+    u32::try_from(count).ok().filter(|count| item.game == Game::Poe2 && *count > 0)
 }
 
 /// The rune sockets a base of this class normally has at most: two on a body armour and on every
@@ -355,7 +369,7 @@ impl Check {
             defaults: filters.clone(),
             result: Outcome { loading: !matches!(plan, Plan::Nothing | Plan::Stack), ..Outcome::default() },
             links: parse_properties(&item).links,
-            rune_sockets: parse_properties(&item).rune_sockets,
+            rune_sockets: sockets_of(&item),
             candidates: Vec::new(),
             candidate_icons: Vec::new(),
             unique: None,
@@ -398,6 +412,7 @@ impl Check {
             }
         }
         check.loosen(slack());
+        check.result.loading &= !check.waits_for_player();
         check
     }
 
@@ -626,6 +641,19 @@ impl Check {
     /// Priced on the bulk exchange: offers, not listings.
     pub fn in_bulk(&self) -> bool {
         self.is_map() && self.options.bulk
+    }
+
+    /// Its first search is the player's to send, once the mods that matter are picked: a magic or
+    /// rare item. Without mods to pick from (unidentified, or a map on the bulk exchange), it is
+    /// searched at once like anything else.
+    pub fn waits_for_player(&self) -> bool {
+        matches!(self.plan, Plan::Gear { .. }) && matches!(self.item.rarity, Rarity::Magic | Rarity::Rare) && self.item.identified && !self.in_bulk()
+    }
+
+    /// Waiting for that first search: nothing was asked of the site yet.
+    pub fn unsearched(&self) -> bool {
+        let Outcome { total, loading, problem, .. } = &self.result;
+        self.waits_for_player() && !loading && total.is_none() && problem.is_none()
     }
 
     pub fn searchable(&self) -> bool {
@@ -1447,7 +1475,8 @@ pub fn again(check: &Check, budget: Budget) -> Again {
 ///
 /// Another way of pricing is a choice of what to search, so it searches at once, like "Search
 /// again", when that would send a search right now. Otherwise (a search is running, or the
-/// budget is spent) the check is out of date like after any other change.
+/// budget is spent, or the item waits for the player to search it) the check is out of date like
+/// after any other change.
 pub fn act(check: &mut Check, action: &Action, budget: Budget) -> Effect {
     match *action {
         Action::SearchAgain if again(check, budget) != Again::Ready => Effect::None,
@@ -1458,7 +1487,7 @@ pub fn act(check: &mut Check, action: &Action, budget: Budget) -> Effect {
             if picked && again(check, budget) == Again::Ready { apply(check, &Action::SearchAgain) } else { Effect::None }
         }
         Action::SetWay(way) => {
-            let chosen = check.has_ways() && check.way != way;
+            let chosen = check.has_ways() && check.way != way && !check.waits_for_player();
             apply(check, action);
             if chosen && again(check, budget) == Again::Ready { apply(check, &Action::SearchAgain) } else { Effect::None }
         }
@@ -1512,7 +1541,9 @@ pub fn request(check: &Check) -> Option<serde_json::Value> {
         Plan::Gem { name, disc } => {
             // An imbued gem asks for the support built into it.
             let stats: Vec<_> = check.filters.iter().filter(|filter| filter.on && !is_property(&filter.id)).map(|filter| (filter.id.clone(), filter.min, filter.max)).collect();
-            Some(gem_request(name, disc.as_deref(), chosen.item_level, chosen.quality, &stats, &options))
+            let mut request = gem_request(name, disc.as_deref(), chosen.item_level, chosen.quality, &stats, &options);
+            zenith_trade::query::add_gem_sockets(&mut request, chosen.rune_sockets);
+            Some(request)
         }
         Plan::Unique => {
             let name = check.item.name.as_deref()?;

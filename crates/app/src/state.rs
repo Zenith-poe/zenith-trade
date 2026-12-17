@@ -246,7 +246,7 @@ fn read_once(text: &str, game: Game, pack: Option<&Pack>, pins: &Config, cover: 
         // The support built into an imbued gem is known from the game data only: wait for it,
         // or the first search would ask for any gem of the name.
         (Plan::NeedsData, None)
-    } else if poe1 && item.rarity == Rarity::Gem {
+    } else if item.rarity == Rarity::Gem && !quote::is_lineage_gem(&item) {
         // By its name; a transfigured gem is its base gem and a discriminator.
         let name = item.name.as_deref().unwrap_or(&item.base);
         let found = pack.and_then(|pack| pack.gems.get(name));
@@ -401,6 +401,7 @@ fn read_once(text: &str, game: Game, pack: Option<&Pack>, pins: &Config, cover: 
     // A map goes to the bulk exchange only when the settings allow it.
     check.bulk_allowed = pins.map_bulk;
     check.options.bulk &= pins.map_bulk;
+    check.result.loading &= !check.waits_for_player();
     // An unidentified unique: the uniques of its base are there to choose from.
     if let Some(pack) = pack.filter(|_| unique && !named_unique) {
         let names = pack.uniques_of(&check.item.base);
@@ -1919,9 +1920,14 @@ fn demo_pack() -> Pack {
     pack
 }
 
-/// The fake rare as the hotkey first shows it: its rows, and everything else still to come.
+/// The fake rare as it is once its first search is sent: its rows, and everything else still to
+/// come.
 pub fn demo_loading() -> View {
-    first_view(DEMO_RARE, Some(&demo_pack()))
+    let mut view = first_view(DEMO_RARE, Some(&demo_pack()));
+    if let View::Item(check) = &mut view {
+        check.result.loading = true;
+    }
+    view
 }
 
 /// The fake rare with six listings and more on their way: a property and three mods searched,
