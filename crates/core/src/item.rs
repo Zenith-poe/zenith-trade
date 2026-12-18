@@ -114,6 +114,9 @@ pub struct Item {
     pub base: String,
     pub item_level: Option<u32>,
     pub quality: Option<u32>,
+    /// The quality a catalyst gave a piece of jewellery, `Quality (Defence Modifiers): +20%`: it
+    /// raises the mods of one kind, and no property.
+    pub catalyst: Option<u32>,
     pub corrupted: bool,
     /// One of its mods at least can no longer be changed: the item says `Fractured Item`.
     pub fractured: bool,
@@ -218,6 +221,7 @@ pub fn parse_item_for(text: &str, game: Game) -> Result<Item, ParseError> {
 
     let mut item_level = None;
     let mut quality = None;
+    let mut catalyst = None;
     let mut corrupted = false;
     let mut fractured = false;
     let mut identified = true;
@@ -231,6 +235,8 @@ pub fn parse_item_for(text: &str, game: Game) -> Result<Item, ParseError> {
             item_level = item_level.or_else(|| value.parse().ok());
         } else if let Some(value) = line.strip_prefix("Quality: ") {
             quality = quality.or_else(|| parse_quality(value));
+        } else if let Some((_, value)) = line.strip_prefix("Quality (").and_then(|rest| rest.split_once("): ")) {
+            catalyst = catalyst.or_else(|| parse_quality(value));
         } else if let Some(value) = line.strip_prefix("Stack Size: ") {
             stack = stack.or_else(|| parse_stack(value));
         } else if line == "Corrupted" || line == "Twice Corrupted" {
@@ -268,6 +274,7 @@ pub fn parse_item_for(text: &str, game: Game) -> Result<Item, ParseError> {
         base: base.to_string(),
         item_level,
         quality,
+        catalyst,
         corrupted,
         fractured,
         identified,

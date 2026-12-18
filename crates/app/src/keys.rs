@@ -220,7 +220,7 @@ const CRAFT_ODDS: &str = "https://poekit.byfsl.dev/tools/craft-odds#z=";
 /// map or one of its kin (fragments, heists, sanctums, memories, logbooks).
 pub fn craft_odds_takes(item: &Item) -> bool {
     matches!(item.rarity, Rarity::Normal | Rarity::Magic | Rarity::Rare)
-        && !["Map", "Heist", "Contract", "Blueprint", "Sanctum", "Memor", "Logbook"].iter().any(|kin| item.class.contains(kin))
+        && !["Map", "Heist", "Contract", "Blueprint", "Sanctum", "Relic", "Memor", "Logbook"].iter().any(|kin| item.class.contains(kin))
 }
 
 const BASE64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";

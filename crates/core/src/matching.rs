@@ -52,6 +52,16 @@ pub const BASE_PERCENTILE: &str = "base_percentile";
 /// What a map adds: atlas drops, item rarity, pack size, item quantity.
 /// A Facetor's Lens's stored experience: the site's own filter id (`misc_filters`).
 pub const STORED_EXPERIENCE: &str = "stored_experience";
+/// The level of a trial key's areas, and the fate it hints at: the site's own filter ids.
+pub const AREA_LEVEL: &str = "area_level";
+pub const TRIAL_HINT: &str = "ultimatum_hint";
+/// What the target of a contract is worth; the wings and the reward rooms of a blueprint: the
+/// site's own filter ids, as are those of the jobs. All start with `HEIST`.
+pub const HEIST: &str = "heist_";
+pub const HEIST_VALUE: &str = "heist_objective_value";
+pub const HEIST_WINGS: &str = "heist_wings";
+pub const HEIST_MAX_WINGS: &str = "heist_max_wings";
+pub const HEIST_ROOMS: &str = "heist_reward_rooms";
 pub const MAP_BONUS: &str = "map_bonus";
 pub const MAP_RARITY: &str = "map_iir";
 pub const MAP_PACK_SIZE: &str = "map_packsize";
@@ -300,6 +310,7 @@ pub fn default_filters_for(
         // A Facetor's Lens is asked for 90% of the experience it holds, and no less, counted in
         // millions so that the field stays short: 315 for 315,000,000.
         (STORED_EXPERIENCE, "Stored experience", props.stored_experience.map(|xp| (xp as f64 * 0.9 / 100_000.0).floor() / 10.0), true),
+        (AREA_LEVEL, "Area level", whole(props.area_level), true),
         (ARMOUR, "Armour", whole(props.armour_q20()), true),
         (EVASION, "Evasion", whole(props.evasion_q20()), true),
         (
@@ -373,7 +384,7 @@ pub fn default_filters_for(
                     format!("{name} {value}%")
                 } else if MAP_PERCENTS.contains(&id) {
                     format!("{name} +{value}%")
-                } else if id == MAP_MODIFIERS || id == MAP_TIER || id == MAP_REVIVES {
+                } else if id == AREA_LEVEL || id == MAP_MODIFIERS || id == MAP_TIER || id == MAP_REVIVES {
                     format!("{name} {value}")
                 } else if id == CRITICAL_CHANCE || id == ATTACKS_PER_SECOND || id == SPIRIT {
                     format!("{name} {value}")
@@ -383,6 +394,24 @@ pub fn default_filters_for(
                 tier: None,
             });
         }
+    }
+    // A word, not a number: the fate is asked for as it is.
+    if let Some(hint) = props.trial_hint {
+        filters.push(Filter { id: TRIAL_HINT.to_string(), min: None, max: None, on: true, label: hint.to_owned(), tier: None });
+    }
+    let heist = [
+        (HEIST_WINGS, "Wings revealed", props.wings.map(|wings| wings.0), true),
+        (HEIST_MAX_WINGS, "Total wings", props.wings.map(|wings| wings.1), true),
+        (HEIST_ROOMS, "Reward rooms revealed", props.reward_rooms.map(|rooms| rooms.0), false),
+        props.job.map_or((HEIST, "", None, false), |(id, job, level)| (id, job, Some(level), true)),
+    ];
+    for (id, name, value, on) in heist {
+        if let Some(value) = value {
+            filters.push(Filter { id: id.to_string(), min: Some(f64::from(value)), max: None, on, label: format!("{name} {value}"), tier: None });
+        }
+    }
+    if let Some(worth) = props.target_value {
+        filters.push(Filter { id: HEIST_VALUE.to_string(), min: None, max: None, on: true, label: worth.to_owned(), tier: None });
     }
     // The pseudo totals come before the mods, and the lines the switched-on ones add up start off.
     let pseudo = crate::pseudo::pseudo_totals(mods, local, stats);

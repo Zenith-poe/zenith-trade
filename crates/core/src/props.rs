@@ -66,7 +66,55 @@ pub struct Properties {
     pub rune_sockets: Option<u32>,
     /// A Facetor's Lens: the experience it holds, as written with any thousands separators.
     pub stored_experience: Option<u64>,
+    /// A PoE 2 trial key (an Inscribed Ultimatum, a Djinn Barya), or an errand of PoE 1 (a
+    /// contract, a blueprint, a logbook, a Forbidden Tome): the level of its areas.
+    pub area_level: Option<u32>,
+    /// The fate an Inscribed Ultimatum hints at: `Victorious`, `Cowardly` or `Deadly`.
+    pub trial_hint: Option<&'static str>,
+    /// A blueprint: its revealed wings and how many it has, then the same of its reward rooms.
+    pub wings: Option<(u32, u32)>,
+    pub reward_rooms: Option<(u32, u32)>,
+    /// A contract: the site's id of the job it requires, the job and its level.
+    pub job: Option<(&'static str, &'static str, u32)>,
+    /// A contract: what its target is worth, in the site's words (`High Value`).
+    pub target_value: Option<&'static str>,
 }
+
+/// What a PoE 1 player opens for what it leads to, priced by the level of its areas.
+pub const ERRANDS: [&str; 4] = ["Contracts", "Blueprints", "Expedition Logbooks", "Sanctum Research"];
+
+/// The jobs of a heist, with the site's filter ids.
+const JOBS: [(&str, &str); 9] = [
+    ("heist_lockpicking", "Lockpicking"),
+    ("heist_brute_force", "Brute Force"),
+    ("heist_perception", "Perception"),
+    ("heist_demolition", "Demolition"),
+    ("heist_counter_thaumaturgy", "Counter-Thaumaturgy"),
+    ("heist_trap_disarmament", "Trap Disarmament"),
+    ("heist_agility", "Agility"),
+    ("heist_deception", "Deception"),
+    ("heist_engineering", "Engineering"),
+];
+
+/// What the target of a contract is worth, from the least.
+const TARGET_VALUES: [&str; 4] = ["Moderate Value", "High Value", "Precious", "Priceless"];
+
+/// `Requires Lockpicking (Level 5)`, with or without ` (unmet)`.
+fn job_of(line: &str) -> Option<(&'static str, &'static str, u32)> {
+    let (name, level) = line.trim().strip_prefix("Requires ")?.split_once(" (Level ")?;
+    let (id, job) = JOBS.into_iter().find(|(_, job)| *job == name)?;
+    let digits = level.find(|c: char| !c.is_ascii_digit()).unwrap_or(level.len());
+    Some((id, job, level[..digits].parse().ok()?))
+}
+
+/// The two numbers of `1/4`.
+fn out_of(value: &str) -> Option<(u32, u32)> {
+    let (has, most) = first_word(value).split_once('/')?;
+    Some((has.parse().ok()?, most.parse().ok()?))
+}
+
+/// The fates the trade site lists, as an Inscribed Ultimatum writes them on a line of their own.
+const TRIAL_HINTS: [&str; 3] = ["Victorious", "Cowardly", "Deadly"];
 
 /// The quality the trade site compares items at.
 pub const TRADE_QUALITY: u32 = 20;
@@ -158,6 +206,14 @@ pub fn parse_properties(item: &Item) -> Properties {
     let mut properties = Properties::default();
     let poe2 = item.game == crate::Game::Poe2;
     properties.waystone = item.class == "Waystones";
+    if poe2 && item.base == "Inscribed Ultimatum" {
+        let written = |hint: &&str| item.sections.iter().skip(1).flatten().any(|line| line.trim() == *hint);
+        properties.trial_hint = TRIAL_HINTS.into_iter().find(written);
+    }
+    let errand = !poe2 && ERRANDS.contains(&item.class.as_str());
+    if item.class == "Contracts" {
+        properties.job = item.sections.iter().skip(1).flatten().find_map(|line| job_of(line));
+    }
     let lines = item.sections.iter().skip(1).flatten();
     properties.quality_spares_defences = lines.clone().any(|line| line.contains(SPARES_DEFENCES));
     properties.quality_spares_physical = lines.clone().any(|line| line.contains(SPARES_PHYSICAL));
@@ -201,6 +257,14 @@ pub fn parse_properties(item: &Item) -> Properties {
                 keep_first(&mut properties.critical_chance, number);
             }
             "Stored Experience" => keep_first(&mut properties.stored_experience, big_number(value)),
+            "Area Level" if poe2 || errand => keep_first(&mut properties.area_level, whole(value)),
+            "Wings Revealed" => keep_first(&mut properties.wings, out_of(value)),
+            "Reward Rooms Revealed" => keep_first(&mut properties.reward_rooms, out_of(value)),
+            // "Heist Target: Urn of Farud (Priceless)"; a blueprint's has no value.
+            "Heist Target" => {
+                let written = value.trim_end().strip_suffix(')').and_then(|value| value.rsplit_once('(')).map(|(_, worth)| worth);
+                keep_first(&mut properties.target_value, TARGET_VALUES.into_iter().find(|worth| Some(*worth) == written));
+            }
             "Map Tier" => keep_first(&mut properties.map_tier, whole(value)),
             "Atlas Drops" => keep_first(&mut properties.atlas_drops, whole(value)),
             "Item Rarity" => keep_first(&mut properties.item_rarity, whole(value)),

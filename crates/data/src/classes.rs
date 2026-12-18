@@ -7,7 +7,7 @@
 use zenith_core::Game;
 
 /// Item class, exactly as the game writes it in a copied item, to the id of
-/// a trade item category. Gear, jewels, flasks, grafts and viscera only.
+/// a trade item category. Gear, jewels, flasks, grafts, viscera, relics and what rogues wear only.
 pub const CLASSES: &[(&str, &str)] = &[
     // One-handed weapons.
     ("Claws", "weapon.claw"),
@@ -52,6 +52,12 @@ pub const CLASSES: &[(&str, &str)] = &[
     // own, not in its class, so the wide category.
     ("Grafts", "graft"),
     ("Viscera", "viscera"),
+    // What rogues wear on a heist, and the relics of the Sanctum.
+    ("Heist Gear", "heistequipment.heistweapon"),
+    ("Heist Tools", "heistequipment.heisttool"),
+    ("Heist Cloaks", "heistequipment.heistutility"),
+    ("Heist Brooches", "heistequipment.heistreward"),
+    ("Relics", "sanctum.relic"),
 ];
 
 /// The PoE 2 table: the same, for the classes of Path of Exile 2 (no grafts, no tinctures; it

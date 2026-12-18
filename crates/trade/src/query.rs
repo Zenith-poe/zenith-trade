@@ -311,6 +311,13 @@ pub struct GearSearch<'a> {
     pub base_percentile_min: Option<u32>,
     /// The least experience stored in a Facetor's Lens.
     pub stored_experience_min: Option<u64>,
+    /// The least of the numbers of a heist, by the site's filter ids, and what its target is worth.
+    pub heist: &'a [(&'a str, u32)],
+    pub heist_value: Option<&'a str>,
+    /// The least level of the areas of a PoE 2 trial key or of a PoE 1 errand, and the fate a
+    /// trial key hints at.
+    pub area_level_min: Option<u32>,
+    pub trial_hint: Option<&'a str>,
     /// A map's tier, exactly; and the least of what it adds, in percent.
     pub map_tier: Option<u32>,
     pub map_bonus_min: Option<u32>,
@@ -348,7 +355,7 @@ pub struct GearSearch<'a> {
 
 /// The most quality to allow in a search for an amulet, ring or belt: 0 when the item has
 /// none (catalysts show as quality on jewellery, so this keeps the catalysed ones out), and
-/// nothing otherwise. `category` is the site's item category id, such as `accessory.ring`.
+/// nothing otherwise. `quality` is the one a catalyst gave it. `category` is the site's item category id, such as `accessory.ring`.
 pub fn jewellery_quality_max(category: &str, quality: Option<u32>) -> Option<u32> {
     let jewellery = matches!(
         category,
@@ -391,10 +398,16 @@ pub fn gear_request(search: &GearSearch<'_>, opts: &SearchOptions) -> Value {
     if let (Some(xp), false) = (search.stored_experience_min, poe2) {
         misc.insert("stored_experience".into(), json!({ "min": xp }));
     }
+    if poe2 {
+        add_range(&mut misc, "area_level", search.area_level_min, None);
+    }
     misc.extend(misc_filters(opts));
 
     let mut map = Map::new();
     if poe2 {
+        if let Some(hint) = search.trial_hint {
+            map.insert("ultimatum_hint".into(), json!({ "option": hint }));
+        }
         add_range(&mut map, "map_tier", search.map_tier, search.map_tier);
         add_range(&mut map, "map_packsize", search.map_pack_size_min, None);
         add_range(&mut map, "map_iir", search.map_rarity_min, None);
@@ -403,6 +416,7 @@ pub fn gear_request(search: &GearSearch<'_>, opts: &SearchOptions) -> Value {
         add_range(&mut map, "map_magic_monsters", search.map_magic_monsters_min, None);
         add_range(&mut map, "map_revives", search.map_revives_min, None);
     } else {
+        add_range(&mut map, "area_level", search.area_level_min, None);
         add_range(&mut map, "map_tier", search.map_tier, search.map_tier);
         add_range(&mut map, "map_bonus", search.map_bonus_min, None);
         add_range(&mut map, "map_iiq", search.map_quantity_min, None);
@@ -430,6 +444,14 @@ pub fn gear_request(search: &GearSearch<'_>, opts: &SearchOptions) -> Value {
         add_group(&mut filters, "weapon_filters", weapon_filters(search));
     }
     add_group(&mut filters, "map_filters", map);
+    let mut heist = Map::new();
+    for (id, least) in search.heist {
+        add_range(&mut heist, id, Some(*least), None);
+    }
+    if let Some(worth) = search.heist_value {
+        heist.insert("heist_objective_value".into(), json!({ "option": worth }));
+    }
+    add_group(&mut filters, "heist_filters", heist);
     add_group(&mut filters, "trade_filters", trade_filters(opts));
 
     let stats = stat_filters(search.stats, opts.game);

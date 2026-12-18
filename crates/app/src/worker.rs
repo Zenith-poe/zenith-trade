@@ -836,6 +836,9 @@ impl Checker {
                 view = self.read_view(text, pins, way);
                 emit(Step::Read(view.clone()));
             }
+        }
+        // Read again with the list, a support gem that it lacks is no stackable any more.
+        if view.check().is_some_and(|check| check.plan == Plan::Stack) {
             // The pictures of what its boss drops come after the first reading.
             if let View::Item(check) = &mut view
                 && check.loot.is_some()

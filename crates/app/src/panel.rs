@@ -1162,11 +1162,10 @@ fn lay(
                 let fit = fitting(MAX_HEIGHT - (y + TABLE_HEAD) - under, kept.len());
                 // Listings that no longer answer the filters step back.
                 let shown = if check.stale { STALE } else { 1.0 };
-                let switch = hidden_switch(&pen, &frame, y, check, &mut touch);
                 let listed = &kept[..fit];
                 let with_items = listed.iter().any(|listing| listing.item.is_some());
                 if with_items {
-                    items_switch(&pen, y, switch, face.pins.item_cards, &mut touch);
+                    items_switch(&pen, y, frame.right, face.pins.item_cards, &mut touch);
                 }
                 let top = y;
                 y = table(&pen, &frame, y, listed, check.game, check.item.corrupted, check.item.rarity == Rarity::Gem, *loading, now, beat, shown);
@@ -2799,7 +2798,7 @@ const SEG_UNDER: f32 = 2.0;
 /// item is priced has the raised fill, a thin copper border inside it and the heavier label
 /// (`[aria-checked="true"]`); the other is quiet, and its label lights under the pointer. A click
 /// on a button is that way. Returns the y under the control, `y` itself for an item that has no
-/// way to choose.
+/// way to choose. The Hidden switch is at the right of the same line.
 fn ways(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, touch: &mut Touch) -> f32 {
     if !check.has_ways() {
         return y;
@@ -2830,6 +2829,7 @@ fn ways(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, touch: &mut Touch) 
         touch.zone(rect, Action::SetWay(way));
         x += width + SEG_GAP;
     }
+    hidden_switch(pen, frame, top + height / 2.0, check, touch);
     top + height + SEG_UNDER
 }
 
@@ -2850,15 +2850,19 @@ const OPT_TEXT: (f32, f32) = (12.0, 22.0);
 /// part of the search is lit: the copper border and the text's colour. A click anywhere on a chip
 /// is its switch, but in the number of a chip that is on, which is a field. A right click on the
 /// corrupted chip opens the menu of its three values. Returns the y under the block, `y` itself
-/// when the item has no chip.
+/// when the item has no chip. The Hidden switch is at the right of the first row for an item that
+/// has no two ways to hold it.
 fn option_chips(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, fields: &Fields, touch: &mut Touch) -> f32 {
     let chips = check.option_chips();
+    // Offers in bulk show no row to hide.
+    let taken = if check.has_ways() || check.in_bulk() { 0.0 } else { hidden_switch(pen, frame, y + 4.0 + OPT / 2.0, check, touch) };
     if chips.is_empty() {
-        return y;
+        return if taken > 0.0 { y + 4.0 + OPT + 6.0 } else { y };
     }
     let hair = pen.hair;
     let (size, line_height) = OPT_TEXT;
     let (mut x, mut top) = (frame.left, y + 4.0);
+    let mut end = frame.right - taken;
     for chip in &chips {
         // What follows the label: the number and its margin, or the padding.
         let after = match (chip.number, chip.on) {
@@ -2870,11 +2874,11 @@ fn option_chips(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, fields: &Fi
         // An influence's chip leads with its symbol, once it is there.
         let symbol = (chip.option == ItemOption::Influence).then(|| icons::symbol(pen.ctx, &chip.label)).flatten();
         let lead = if symbol.is_some() { SYMBOL_CHIP + 4.0 } else { 0.0 };
-        let room = frame.right - frame.left - 2.0 * hair - OPT_PAD - after - lead;
+        let room = end - frame.left - 2.0 * hair - OPT_PAD - after - lead;
         let label_w = pen.fitted(&chip.label, F::T400, size, tone_mute(), 0.0, room).w;
         let width = hair + OPT_PAD + lead + label_w + after + hair;
-        if x > frame.left && x + width > frame.right + 0.01 {
-            (x, top) = (frame.left, top + OPT + OPT_GAP);
+        if x > frame.left && x + width > end + 0.01 {
+            (x, top, end) = (frame.left, top + OPT + OPT_GAP, frame.right);
         }
         let rect = pen.r(x, top, width, OPT);
         let over = touch.over(rect);
@@ -3728,24 +3732,23 @@ const UNIQUE_ICON: f32 = 38.0;
 /// The green of a price that went up.
 const NINJA_UP: Color32 = Color32::from_rgb(0x7B, 0xC0, 0x8A);
 
-/// The switch for the rows a display rule hides, at the right of the listings' header: only there
-/// when some are hidden.
-/// Gives where it starts, or the frame's right edge when it is not there.
-fn hidden_switch(pen: &Pen<'_>, frame: &Frame, y: f32, check: &Check, touch: &mut Touch) -> f32 {
+/// The switch for the rows a display rule hides, at the right of a line above them whose middle
+/// is `cy`: there before any search, and only when some are hidden. Gives the width it takes from
+/// that line, none when it is not there.
+fn hidden_switch(pen: &Pen<'_>, frame: &Frame, cy: f32, check: &Check, touch: &mut Touch) -> f32 {
     let count = check.hidden_count();
     if count == 0 {
-        return frame.right;
+        return 0.0;
     }
     let label = pen.t(&state::hidden_label(count), F::T400, 12.0, if check.reveal { tone_star() } else { tone_mute() });
-    let cy = y + 1.0 + 6.0 - 1.0 + 10.0;
     let width = label.w + 8.0 + 22.0;
     let x = frame.right - width;
-    pen.draw(&label, x, y + 6.0 + pen.bl(12.0, 20.0));
+    pen.draw(&label, x, cy - 10.0 + pen.bl(12.0, 20.0));
     let track = x + label.w + 8.0;
     pen.fill(track, cy - 6.0, 22.0, 12.0, 6, if check.reveal { tone_gold() } else { tone_line() });
     pen.dot(track + if check.reveal { 16.0 } else { 6.0 }, cy, 8.0, if check.reveal { tone_night() } else { tone_mute() });
     touch.zone(pen.r(x - 4.0, cy - 10.0, width + 4.0, 20.0), Action::ToggleHidden);
-    x - 12.0
+    width + 12.0
 }
 
 /// "Items", a small token of the listings' header that ends at `right`: on, hovering a listing

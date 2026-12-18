@@ -198,14 +198,18 @@ fn read_once(text: &str, game: Game, pack: Option<&Pack>, pins: &Config, cover: 
     // A magic or rare map is searched on the site, by its properties or on the bulk exchange.
     let map = (item.class == "Maps" && matches!(item.rarity, Rarity::Magic | Rarity::Rare))
         || (!poe1 && item.class == "Waystones" && matches!(item.rarity, Rarity::Normal | Rarity::Magic | Rarity::Rare));
-    let mut mods = if unique || gear || map { parse_mods(&item) } else { Vec::new() };
+    // What is opened for what it leads to: a contract, a blueprint, a logbook, a Forbidden Tome.
+    let errand = errand_of(&item).filter(|_| poe1 && !unique);
+    let mut mods = if unique || gear || map || errand.is_some() { parse_mods(&item) } else { Vec::new() };
     for m in mods.iter_mut().filter(|m| m.fractured) {
         m.own_group = as_fractured;
     }
     // The implicits of a map share one header, each line its own stat: one filter per line.
-    let mods = if map { one_line_implicits(mods) } else { mods };
+    let mods = if map || errand.is_some() { one_line_implicits(mods) } else { mods };
     let local = local_of_for(game, &item.class);
-    let stats = pack.map(|pack| &pack.stats);
+    // The site lists the mods of relics in a group of their own.
+    let relics = pack.filter(|_| item.class == RELICS).and_then(|pack| pack.stats.get("sanctum")).map(|texts| Stats::from([("explicit".to_owned(), texts.clone())]));
+    let stats = pack.map(|pack| relics.as_ref().unwrap_or(&pack.stats));
     // Each line of a hybrid mod of PoE 2 is asked for as its own stat. The stats that only the
     // lesser half of a hybrid gives start off, whatever its tier.
     let (mods, fillers) = match stats.filter(|_| !poe1 && gear && !unique) {
@@ -288,6 +292,16 @@ fn read_once(text: &str, game: Game, pack: Option<&Pack>, pins: &Config, cover: 
                 }
             }
         }
+    } else if !poe1 && props.area_level.is_some() && item.rarity == Rarity::Currency {
+        // An Inscribed Ultimatum or a Barya: no list has them, as their areas' level is their price.
+        match pack {
+            None => (Plan::NeedsData, None),
+            Some(pack) => {
+                filters = default_filters_for(game, &mods, &props, Local::None, &pack.stats);
+                let category = if props.trial_hint.is_some() || item.base.contains("Ultimatum") { "map.ultimatum" } else { "map.barya" };
+                (Plan::Exact { category: category.to_owned(), base: Some(item.base.clone()) }, None)
+            }
+        }
     } else if props.stored_experience.is_some() && item.rarity == Rarity::Currency {
         // A Facetor's Lens is searched by its base and the experience it holds, not priced from the lists.
         match pack {
@@ -297,25 +311,41 @@ fn read_once(text: &str, game: Game, pack: Option<&Pack>, pins: &Config, cover: 
                 (Plan::Exact { category: String::new(), base: Some(item.base.clone()) }, None)
             }
         }
+    } else if let Some(category) = errand {
+        match pack {
+            None => (Plan::NeedsData, None),
+            Some(pack) => {
+                // The level of its areas and what it leads to; the dangers on the way are there to
+                // switch on.
+                filters = default_filters_for(game, &mods, &props, Local::None, &pack.stats);
+                for filter in &mut filters {
+                    filter.on &= filter.id == zenith_core::matching::AREA_LEVEL || filter.id.starts_with(zenith_core::matching::HEIST) || filter.id.starts_with("enchant.");
+                    filter.on |= filter.id.starts_with(LOGBOOK_BOSS);
+                }
+                filters.extend(factions(&item));
+                (Plan::Exact { category: category.to_owned(), base: base_of(&item, pack) }, None)
+            }
+        }
     } else if !gear {
         (Plan::Nothing, Some(if unique { UNIDENTIFIED } else { NOT_PRICED }))
     } else {
         match pack {
             None => (Plan::NeedsData, None),
             // The pack keeps the categories the site offers.
-            Some(pack) => match pack.categories.get(&item.class) {
+            Some(pack) => match pack.categories.get(&item.class).cloned().or_else(|| late_category(game, &item.class)) {
                 Some(category) => {
-                    filters = default_filters_for(game, &mods, &props, local, &pack.stats);
+                    let stats = stats.unwrap_or(&pack.stats);
+                    filters = default_filters_for(game, &mods, &props, local, stats);
                     for filter in filters.iter_mut().filter(|filter| fillers.contains(&filter.id)) {
                         filter.on = false;
                     }
                     if item.rarity == Rarity::Magic {
-                        all_mods_on(&mut filters, &mods, local, &pack.stats);
+                        all_mods_on(&mut filters, &mods, local, stats);
                     }
                     if cover {
                         add_base_percentile(&mut filters, &mods, &props, &item.base, game);
                     }
-                    let (category, base) = (category.clone(), base_of(&item, pack));
+                    let base = base_of(&item, pack);
                     (if exact { Plan::Exact { category, base } } else { Plan::Gear { category, base } }, None)
                 }
                 None => (Plan::Nothing, Some(NOT_PRICED)),
@@ -377,6 +407,12 @@ fn read_once(text: &str, game: Game, pack: Option<&Pack>, pins: &Config, cover: 
             any_boss(&mut rows, &mut filters);
         }
     }
+    if errand.is_some() {
+        let on = |row: &Row| row.filter.and_then(|index| filters.get(index)).is_some_and(|filter| filter.on);
+        for row in rows.iter_mut().filter(|row| row.kind.is_some() && !on(row)) {
+            row.hidden = true;
+        }
+    }
     if exact {
         exact_filters(&mut filters, &rows);
     }
@@ -400,7 +436,10 @@ fn read_once(text: &str, game: Game, pack: Option<&Pack>, pins: &Config, cover: 
     let mut check = Check::new(item, rows, filters, plan);
     // A map goes to the bulk exchange only when the settings allow it.
     check.bulk_allowed = pins.map_bulk;
+    check.on_site = !poe1 && check.plan == Plan::Nothing && pack.is_some_and(|pack| pack.bases.values().flatten().any(|base| base == quote::name_of(&check.item)));
     check.options.bulk &= pins.map_bulk;
+    // A contract is worth its job and its target, wherever it takes place.
+    check.options.base &= check.item.class != "Contracts";
     check.result.loading &= !check.waits_for_player();
     // An unidentified unique: the uniques of its base are there to choose from.
     if let Some(pack) = pack.filter(|_| unique && !named_unique) {
@@ -1008,8 +1047,20 @@ pub fn quoted(mut view: View, list: Option<&PriceList>, league: Option<&str>) ->
     let View::Item(check) = &mut view else {
         return view;
     };
-    if check.plan == Plan::Nothing && quote::is_stackable(&check.item, list) {
+    // A gem or a wombgift is sold on the site of PoE 2: searched there when the list lacks it.
+    // Other stackables are sold on the exchange of the game, which the list alone knows.
+    let wombgift = check.on_site && quote::name_of(&check.item).ends_with(" Wombgift");
+    let unlisted = check.on_site && list.is_some() && (wombgift || quote::is_lineage_gem(&check.item));
+    if check.plan == Plan::Nothing && (quote::is_stackable(&check.item, list) || unlisted) {
         let quote = quote::quote_of(&check.item, list);
+        let priceless = quote.as_ref().is_some_and(|quote| quote.each.is_none());
+        if priceless && unlisted {
+            let name = quote::name_of(&check.item).to_owned();
+            check.plan = if wombgift { Plan::Exact { category: String::new(), base: Some(name) } } else { Plan::Gem { name, disc: None } };
+            check.options.base |= wombgift;
+            check.result = Outcome { league: league.map(str::to_owned), quote, loading: true, ..Outcome::default() };
+            return view;
+        }
         let problem = match &quote {
             None => Some(quote::NO_PRICE_DATA.to_owned()),
             Some(Quote { each: None, .. }) => Some(format!("No price found for {}", quote::name_of(&check.item))),
@@ -1122,6 +1173,43 @@ fn base_of(item: &Item, pack: &Pack) -> Option<String> {
         .filter(|base| line.contains(&format!(" {base} ")))
         .max_by_key(|base| base.len())
         .cloned()
+}
+
+/// The class of the relics of the Sanctum, in both games.
+const RELICS: &str = "Relics";
+
+/// The stat of the boss of a logbook's area, one of its choices each (`|1` is Medved).
+const LOGBOOK_BOSS: &str = "implicit.stat_3159649981|";
+
+/// The trade category of what is opened for what it leads to.
+fn errand_of(item: &Item) -> Option<&'static str> {
+    match item.class.as_str() {
+        "Contracts" => Some("heistmission.contract"),
+        "Blueprints" => Some("heistmission.blueprint"),
+        "Expedition Logbooks" => Some("logbook"),
+        "Sanctum Research" => Some("sanctum.research"),
+        _ => None,
+    }
+}
+
+/// The category of a class of PoE 1 that a pack may have been built without: that game's pack is
+/// built again with each league only.
+fn late_category(game: Game, class: &str) -> Option<String> {
+    let late = class == RELICS || class.starts_with("Heist ");
+    zenith_data::category_for(game, class).filter(|_| game == Game::Poe1 && late).map(str::to_owned)
+}
+
+/// The factions of a logbook's areas, each a filter that is on: who is there decides its price.
+fn factions(item: &Item) -> Vec<Filter> {
+    const FACTIONS: [(&str, &str); 4] = [
+        ("Druids of the Broken Circle", "pseudo.pseudo_logbook_faction_druids"),
+        ("Black Scythe Mercenaries", "pseudo.pseudo_logbook_faction_mercenaries"),
+        ("Order of the Chalice", "pseudo.pseudo_logbook_faction_order"),
+        ("Knights of the Sun", "pseudo.pseudo_logbook_faction_knights"),
+    ];
+    let written = |name: &str| item.class == "Expedition Logbooks" && item.sections.iter().flatten().any(|line| line.trim() == name);
+    let filter = |(name, id): (&str, &str)| Filter { id: id.to_owned(), min: None, max: None, on: true, label: name.to_owned(), tier: None };
+    FACTIONS.into_iter().filter(|(name, _)| written(name)).map(filter).collect()
 }
 
 /// Which texts of an item of this class the site lists as local.

@@ -281,7 +281,7 @@ pub fn shown(check: &Check, target: Target) -> bool {
     }
 }
 
-/// Whether a searched row has number fields: a property always, a mod when it has a number. A mod
+/// Whether a searched row has number fields: a property always (but a word: the fate of a trial key, the worth of a heist's target), a mod when it has a number. A mod
 /// that is there or not ("Unaffected by Shocked Ground") is asked for as it is, and its text takes
 /// the room of the fields; so is one of the choices of a stat (an id with `|`), whatever number
 /// its text has.
@@ -291,8 +291,8 @@ pub fn has_fields(check: &Check, row: &crate::check::Row) -> bool {
     if crate::check::fixed_unique_mod(check, row) {
         return false;
     }
-    let choice = row.filter.and_then(|filter| check.filters.get(filter)).is_some_and(|filter| filter.id.contains('|'));
-    row.kind.is_none() || (!choice && row.lines.iter().any(|line| line.chars().any(|c| c.is_ascii_digit())))
+    let choice = row.filter.and_then(|filter| check.filters.get(filter)).is_some_and(|filter| filter.id.contains('|') || [zenith_core::matching::TRIAL_HINT, zenith_core::matching::HEIST_VALUE].contains(&filter.id.as_str()));
+    (row.kind.is_none() && !choice) || (!choice && row.lines.iter().any(|line| line.chars().any(|c| c.is_ascii_digit())))
 }
 
 /// The fields the panel shows, in the order Tab goes through them: the numbers of the chips that

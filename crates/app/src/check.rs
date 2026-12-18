@@ -10,7 +10,7 @@
 //! `rolls` gives the values its minimum is set to in one gesture.
 
 use crate::quote::Quote;
-use zenith_core::matching::{is_granted_skill, MAP_MAGIC_MONSTERS, MAP_RARE_MONSTERS, MAP_REVIVES, MAP_BONUS, MAP_TIER, STORED_EXPERIENCE, MAP_MODIFIERS, MAP_PACK_SIZE, MAP_QUANTITY, MAP_RARITY, map_pseudo};
+use zenith_core::matching::{is_granted_skill, MAP_MAGIC_MONSTERS, MAP_RARE_MONSTERS, MAP_REVIVES, MAP_BONUS, MAP_TIER, STORED_EXPERIENCE, AREA_LEVEL, HEIST, HEIST_VALUE, TRIAL_HINT, MAP_MODIFIERS, MAP_PACK_SIZE, MAP_QUANTITY, MAP_RARITY, map_pseudo};
 use zenith_core::matching::{ARMOUR, BASE_PERCENTILE, ATTACKS_PER_SECOND, BLOCK, CRITICAL_CHANCE, ELEMENTAL_DPS, ENERGY_SHIELD, EVASION, PHYSICAL_DPS, SPIRIT, TOTAL_DPS};
 use zenith_core::{Estimate, Filter, Game, Influence, Item, Rarity, gem_level, open_affixes, parse_mods, parse_properties};
 use zenith_trade::client::{BASE_URL, Budget};
@@ -298,6 +298,9 @@ pub struct Check {
     pub loot: Option<Loot>,
     /// The settings let a map be priced on the bulk exchange: without it there is no Bulk chip.
     pub bulk_allowed: bool,
+    /// The trade site of PoE 2 knows the item by its name: a support gem or a wombgift that the
+    /// price list lacks can be searched there.
+    pub on_site: bool,
     /// The rune sockets of a PoE 2 weapon or armour, empty ones included; `None` when it has none.
     pub runes: Option<RuneSlots>,
     /// The filters as the item was read: what pricing it as an item starts from.
@@ -377,6 +380,7 @@ impl Check {
             candidates_open: false,
             loot: None,
             bulk_allowed: false,
+            on_site: false,
             runes: None,
             copied: None,
             unshown: None,
@@ -1583,6 +1587,8 @@ pub fn request(check: &Check) -> Option<serde_json::Value> {
         Plan::Gear { category, base } | Plan::Exact { category, base } => {
             let whole = |bound: Option<f64>| bound.map(|bound| bound.max(0.0) as u32);
             let mut stats = Vec::new();
+            let mut heist = Vec::new();
+            let mut heist_value = None;
             let mut search = GearSearch {
                 category: Some(category.as_str()).filter(|category| !category.is_empty()),
                 base: base.as_deref().filter(|_| chosen.base),
@@ -1592,7 +1598,7 @@ pub fn request(check: &Check) -> Option<serde_json::Value> {
                 rarity_unique: matches!(check.plan, Plan::Gear { .. }) && check.item.rarity == Rarity::Unique,
                 item_level_min: chosen.item_level,
                 quality_min: chosen.quality,
-                quality_max: zenith_trade::jewellery_quality_max(category, chosen.quality),
+                quality_max: zenith_trade::jewellery_quality_max(category, chosen.quality.or(check.item.catalyst)),
                 links_min: chosen.links,
                 rune_sockets_min: chosen.rune_sockets,
                 fractured: chosen.fractured,
@@ -1611,6 +1617,11 @@ pub fn request(check: &Check) -> Option<serde_json::Value> {
                     }
                     BLOCK => (search.block_min, search.block_max) = (whole(filter.min), whole(filter.max)),
                     BASE_PERCENTILE => search.base_percentile_min = whole(filter.min),
+                    AREA_LEVEL => search.area_level_min = whole(filter.min),
+                    TRIAL_HINT => search.trial_hint = Some(filter.label.as_str()),
+                    // "High Value" is `high` for the site.
+                    HEIST_VALUE => heist_value = filter.label.split(' ').next().map(str::to_lowercase),
+                    id if id.starts_with(HEIST) => heist.extend(whole(filter.min).map(|least| (id, least))),
                     STORED_EXPERIENCE => search.stored_experience_min = filter.min.map(|millions| (millions.max(0.0) * 1_000_000.0).round() as u64),
                     // A waystone's tier is a row like any other: asked only while it is on.
                     MAP_TIER if category == WAYSTONE_CATEGORY => search.map_tier = whole(filter.min),
@@ -1642,6 +1653,8 @@ pub fn request(check: &Check) -> Option<serde_json::Value> {
                 }
             }
             search.stats = &stats;
+            search.heist = &heist;
+            search.heist_value = heist_value.as_deref();
             Some(grouped(check, gear_request(&search, &options)))
         }
     }

@@ -16,6 +16,10 @@
 //! and on an item without a rarity line, that section is help text or the item's story.
 //! Nothing in this format ties the lines of one mod together.
 //!
+//! On catalysed jewellery, the brace line of a mod the catalyst raises says by how much, as in
+//! `— 20% Increased`, over the numbers as they were rolled. The item itself and the trade site
+//! show the raised ones: those are the ones kept here, ranges included.
+//!
 //! In both, a line wholly in parentheses explains a word of the mod and is left out.
 
 use crate::item::{Item, Rarity};
@@ -120,7 +124,7 @@ pub fn parse_mods(item: &Item) -> Vec<Mod> {
     let mut mods = Vec::new();
     for (index, section) in sections.iter().enumerate() {
         if section.iter().any(|line| is_brace_line(line)) {
-            described_mods(section, &mut mods);
+            described_mods(section, item.catalyst.is_some(), &mut mods);
         } else if after_item_level(index) {
             match marks_of(section) {
                 Marks::Own => marked_mods(section, true, &mut mods),
@@ -170,11 +174,16 @@ fn is_brace_line(line: &str) -> bool {
 }
 
 /// The mods of a section that has brace lines. Lines before the first brace line belong to
-/// no mod; a brace line that no line follows gives no mod.
-fn described_mods(section: &[String], mods: &mut Vec<Mod>) {
+/// no mod; a brace line that no line follows gives no mod. `catalysed`: the numbers are raised by
+/// what the brace line says.
+fn described_mods(section: &[String], catalysed: bool, mods: &mut Vec<Mod>) {
     let mut current: Option<Mod> = None;
+    let mut increase = None;
     for line in without_reminders(section) {
+        let raised = increase.filter(|_| !line.trim_end().ends_with(UNSCALABLE)).map(|percent| raised(line, percent));
+        let line = raised.as_deref().unwrap_or(line);
         if let Some(described) = parse_brace_line(line) {
+            increase = increase_of(line).filter(|_| catalysed);
             mods.extend(current.replace(described).filter(has_lines));
         } else if let Some(current) = current.as_mut()
             && let Some((line, mark)) = parse_line(line)
@@ -188,6 +197,47 @@ fn described_mods(section: &[String], mods: &mut Vec<Mod>) {
         }
     }
     mods.extend(current.filter(has_lines));
+}
+
+/// The number of `— 20% Increased` in a brace line.
+fn increase_of(line: &str) -> Option<f64> {
+    line.split('—').find_map(|part| part.trim().trim_end_matches('}').trim_end().strip_suffix("% Increased")?.parse().ok())
+}
+
+/// A line with its rolls raised by `percent`, and the ranges they were rolled in with them: each
+/// number that gives its range, or the only number of a line without any. The game drops what is
+/// under the last digit it shows. A brace line is left as it is.
+fn raised(line: &str, percent: f64) -> String {
+    if is_brace_line(line) || line.trim_start().starts_with('(') {
+        return line.to_owned();
+    }
+    let up = |number: f64, whole: bool| {
+        let digits = if whole { 1.0 } else { 100.0 };
+        // The small part keeps 50 raised by 10% from coming out as 54.
+        let value = (number.abs() * (100.0 + percent) / 100.0 * digits + 1e-6).floor() / digits;
+        if number < 0.0 { -value } else { value }
+    };
+    let alone = line.chars().fold((0, false), |(count, inside), c| (count + usize::from(c.is_ascii_digit() && !inside), c.is_ascii_digit() || (inside && c == '.'))).0 == 1;
+    let mut out = String::with_capacity(line.len() + 8);
+    let mut rest = line;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+        let (before, from_number) = rest.split_at(start);
+        let (number, after_number) = take_number(from_number);
+        let (range, after) = take_range(after_number);
+        out.push_str(before);
+        match range {
+            Some((low, high)) => {
+                let whole = [number, low, high].iter().all(|value| value.fract() == 0.0);
+                out.push_str(&up(number, whole).to_string());
+                out.push_str(&if low == high { format!("({})", up(low, whole)) } else { format!("({}-{})", up(low, whole), up(high, whole)) });
+            }
+            None if alone => out.push_str(&up(number, number.fract() == 0.0).to_string()),
+            None => out.push_str(&from_number[..from_number.len() - after_number.len()]),
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 fn has_lines(parsed: &Mod) -> bool {

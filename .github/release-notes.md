@@ -1,8 +1,10 @@
 ## What's new
 
-- **Pick your mods first:** a magic or rare item no longer searches by itself. The panel opens with its mods, you choose the ones that matter, then press the glowing Search button (or Enter in a field). Uniques, gems, plain bases and unidentified items are still searched at once.
-- **PoE 2 skill gems** can be priced: searched by name, level, quality and extra sockets.
-- **Far fewer waits on PoE 2:** a search now takes two requests instead of three (10 listings instead of 20), and Zenith Trade keeps under the trade site's limit of requests, which blocked every search for 10 minutes.
+- **More PoE 1 items priced on the trade site:** Heist contracts (job, target value, area level) and blueprints (wings, area level), Expedition logbooks (factions, bosses, area level), Forbidden Tomes, Sanctum relics and rogue gear.
+- **More PoE 2 items:** Inscribed Ultimatums and Djinn Baryas by area level; relic mods are now recognised; support gems and wombgifts missing from poe.ninja are searched on the trade site.
+- **Catalysed jewellery** is searched as the trade site counts it: mods include the catalyst's bonus, and quality is no longer capped at 0.
+- **The Hidden switch** sits above the mods, so you can use it before searching.
+- Runes, omens and fragments, sold on the in-game Currency Exchange, are priced from poe.ninja only.
 
 ## Install
 
